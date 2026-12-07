@@ -135,6 +135,7 @@ def validate_content(content, adapters=None):
         raise ConfigError("channel_watchdog.restart: true or false required")
     _number(watchdog.get("grace_minutes", 10), "channel_watchdog.grace_minutes", 1, 1440)
     _number(watchdog.get("cooldown_minutes", 60), "channel_watchdog.cooldown_minutes", 5, 1440)
+    _number(watchdog.get("max_restarts", 1), "channel_watchdog.max_restarts", 1, 10)
     mail = content.get("mail", {})
     if not isinstance(mail, dict):
         raise ConfigError("mail: object required")
