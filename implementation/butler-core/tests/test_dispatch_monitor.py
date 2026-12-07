@@ -34,6 +34,9 @@ class MonitorHarness(unittest.TestCase):
     def setUp(self):
         self.root = short_dir()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        # The dispatcher writes wake failures to ~/.openclaw/wrappers/locks/notify-failures.log: never the owner's.
+        self.private_home = short_dir()
+        self.addCleanup(shutil.rmtree, self.private_home, ignore_errors=True)
         self.ws = fake_workspace(self.root, dispatcher=REPOSITORY_COPY)
         source = (self.ws / "lib/dispatch.py").read_text()
         # Seconds instead of minutes, so the tests wait for the real mechanism and not for a clock.
@@ -77,7 +80,7 @@ class MonitorHarness(unittest.TestCase):
             "monitor_pid": None}))
         started = time.monotonic()
         subprocess.run([str(PYTHON), "-m", "lib.dispatch", "_monitor", ident], cwd=self.ws, timeout=120,
-                       env={**os.environ, "PYTHONPATH": str(self.ws)}, capture_output=True)
+                       env={**os.environ, "PYTHONPATH": str(self.ws), "HOME": str(self.private_home)}, capture_output=True)
         took = time.monotonic() - started
         result = json.loads((directory / "result.json").read_text())
         meta = json.loads((directory / "meta.json").read_text())
@@ -203,8 +206,7 @@ class WakeReplayTest(MonitorHarness):
         self.state = self.ws / "state"
         self.state.mkdir(exist_ok=True)
         self.pending = self.state / "pending-wakes.jsonl"
-        self.home = short_dir()
-        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.home = self.private_home
 
     def entry(self, ident, reason, age_hours=1.0, exit_code=0, with_dispatch=True):
         import datetime as dt
@@ -352,8 +354,7 @@ class WakeObservabilityTest(MonitorHarness):
         self.state = self.ws / "state"
         self.state.mkdir(exist_ok=True)
         self.pending = self.state / "pending-wakes.jsonl"
-        self.home = short_dir()
-        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.home = self.private_home
 
     def failure_log(self):
         path = self.home / ".openclaw/wrappers/locks/notify-failures.log"
