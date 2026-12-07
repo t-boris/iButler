@@ -20,6 +20,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -34,7 +35,7 @@ from .operations import OperationError
 from .store import StorageExhausted
 from .tasks import TaskError
 
-SOL_LOCAL, LOCAL_PEERPID = 0, 2
+SOL_LOCAL, LOCAL_PEERPID, LOCAL_PEERTOKEN = 0, 2, 6
 REQUEST_LIMIT = 1024 * 1024
 GATEWAY = re.compile(r"/openclaw/dist/index\.js gateway\b")
 AMBIENT = re.compile(r"-m butler_ambient\.cli --state ")
@@ -85,14 +86,37 @@ def classify_peer(pid):
     return "terminal"
 
 
+def peer_identity(connection):
+    """``(pid, pidversion)`` of the peer from its audit token; None when the socket cannot say (not macOS, not a Unix socket).
+
+    The version changes when a pid is reused, so the pair names one incarnation of one process (BUG-031)."""
+    try:
+        fields = struct.unpack("=8I", connection.getsockopt(SOL_LOCAL, LOCAL_PEERTOKEN, 32))
+    except (OSError, struct.error):
+        return None
+    return fields[5], fields[7]
+
+
+# BUG-031: the gateway and the ambient service are long-lived and are recognised by their own command line alone, so their
+# classification is remembered for the life of the process incarnation (bounded by this time as well). The other classes
+# depend on the caller's terminal and ancestors and belong to short-lived processes: they are looked up every time.
+REMEMBERED = ("gateway", "ambient")
+CLASS_TTL = 600.0
+CLASS_LIMIT = 64
+
 ALL = ("gateway", "ambient", "terminal", "local")
 OWNER = ("terminal", "ambient")
 
 
 class Server:
-    def __init__(self, core, path, classify=classify_peer, backup=None, cron=None):
-        self.core, self.path, self.classify = core, Path(path), classify
+    def __init__(self, core, path, classify=None, backup=None, cron=None, *, cache_classes=None, identify=peer_identity):
+        self.core, self.path, self.classify = core, Path(path), classify or classify_peer
         self.backup, self.cron = backup, cron
+        # Only the real lookup is remembered by default; an injected classifier is a test double that answers as it likes.
+        self.cache_classes = (classify is None) if cache_classes is None else cache_classes
+        self.identify, self.clock = identify, time.monotonic
+        self.class_ttl, self.class_limit = CLASS_TTL, CLASS_LIMIT
+        self.classes, self.classes_lock = {}, threading.Lock()
         self.sock = None
         self.slow = SLOW_RPC
         self.stopping = threading.Event()
@@ -277,7 +301,7 @@ class Server:
             except OSError:
                 pid = None
             began = time.monotonic()
-            caller = self.classify(pid) if pid else "local"
+            caller = self.caller_of(pid, self.identify(connection) if pid and self.cache_classes else None)
             looked_up = time.monotonic() - began
             connection.settimeout(120)
             stream = connection.makefile("rwb")
@@ -295,6 +319,27 @@ class Server:
             pass
         finally:
             connection.close()
+
+    def caller_of(self, pid, identity):
+        """The caller class of a connection; a remembered gateway or ambient process is not looked up again (BUG-031)."""
+        if not pid:
+            return "local"
+        key = identity if identity and identity[0] == pid else None
+        now = self.clock()
+        if key is not None:
+            with self.classes_lock:
+                found = self.classes.get(key)
+            if found and now - found[1] < self.class_ttl:
+                return found[0]
+        caller = self.classify(pid)
+        if key is not None and caller in REMEMBERED:
+            with self.classes_lock:
+                if len(self.classes) >= self.class_limit:
+                    stale = [k for k, (_, at) in self.classes.items() if now - at >= self.class_ttl]
+                    for k in stale or sorted(self.classes, key=lambda k: self.classes[k][1])[:len(self.classes) // 2 + 1]:
+                        self.classes.pop(k, None)
+                self.classes[key] = (caller, now)
+        return caller
 
     def note_slow(self, line, caller, looked_up, handled):
         """Record a request whose caller lookup was slow, or a bridge call that was slow to handle (never raises)."""
