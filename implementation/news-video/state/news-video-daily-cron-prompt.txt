@@ -1,28 +1,31 @@
 [Daily news video — 05:00 America/Chicago]
 
-This installed schedule explicitly authorizes delivery of one idempotent morning
-video briefing to Boris's private Telegram chat, INCLUDING delivery inside quiet
-hours: Boris explicitly scheduled this release at 05:00 (2026-07-17). It never
-authorizes paid APIs. The briefing covers the latest news digests plus completed
-deep-research reports that no previous episode has covered yet.
+This installed schedule is authorized by Boris to create one idempotent morning
+video briefing and deploy it to his YouTube channel (standing authorization
+2026-07-19). TELEGRAM POLICY (Boris 2026-07-20): scheduled videos are NEVER sent
+to Telegram — after a successful YouTube deploy send ONE short Telegram text
+notification with the video title and YouTube link (allowed inside quiet hours
+for this 05:00 schedule; Boris scheduled it). OpenAI TTS is authorized under
+Boris's standing authorization 2026-07-19 (see the worker prompt); no other paid
+API is authorized.
 
 1. Compute today's date and the 05:00 timestamp in America/Chicago. Use these
    safe values:
    - RUN_ID=daily-YYYY-MM-DD-morning
    - AS_OF=the timezone-aware ISO timestamp for today's 05:00 CT
-2. If `runs/news-video/<RUN_ID>/publish/telegram.json` already has
-   `status=published`, finish silently. Do not send or dispatch anything.
-3. If `runs/news-video/<RUN_ID>/SUCCESS` exists but is not published, run:
+2. If `runs/news-video/<RUN_ID>/publish/youtube.json` already has
+   `status=published`, finish silently. Never create a second upload.
+3. If `runs/news-video/<RUN_ID>/SUCCESS` exists but is not on YouTube yet, run:
 
-   ./bin/butler-news-video publish runs/news-video/<RUN_ID> \
-     --approve-delivery "cron:news-video-morning (Boris scheduled 05:00 delivery)" \
-     --allow-quiet-hours
+   ./bin/butler-youtube upload runs/news-video/<RUN_ID> \
+     --approve-upload "boris:2026-07-19:standing-auth-news-videos"
 
-   Then finish. The command verifies the checksum and is idempotent;
-   `--allow-quiet-hours` is authorized ONLY for this 05:00 schedule.
+   then send the one-line Telegram notification («🎬 Утренний выпуск задеплоен:
+   <title> — <YouTube URL>») and finish. The upload verifies checksums and is
+   idempotent via receipts.
 4. Otherwise start exactly one asynchronous video worker and do not wait:
 
-   BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start video --backend claude --model sonnet \
+   BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start video --backend claude --model claude-sonnet-5 \
      --project /Users/boris/.openclaw/workspace-butler \
      --prompt "$(cat /Users/boris/.openclaw/workspace-butler/state/news-video-worker-prompt.txt)
 
@@ -31,13 +34,14 @@ deep-research reports that no previous episode has covered yet.
    SOURCE_PATH=
    TOPIC=
    AS_OF=<AS_OF>
-   DELIVERY=telegram"
+   DELIVERY=none"
 
-5. End with one short internal status line. Do not call wait and do not send a
-   separate Telegram message. The `video` completion wake will use the validated
-   `RUN_DIR` and the idempotent publish command from AGENTS.md (with
-   `--allow-quiet-hours` for this morning schedule only).
+5. End with one short internal status line. Do not call wait. The `video`
+   completion wake uploads the validated `RUN_DIR` to YouTube and sends the
+   short notification per AGENTS.md — it never sends the video file to Telegram.
 
-Hard limits: no `veo-generate`, no OpenAI TTS, no API key use, no `--overwrite`,
-and no raw `openclaw message send` command. The free edge-tts neural voice
-(`--tts edge`) is allowed: it needs no API key and has no billing.
+Hard limits: no `veo-generate`, no `--overwrite`, no raw `openclaw message send`,
+and never attach/send the video file to Telegram. OpenAI TTS only under the
+standing authorization written in the worker prompt. A voice fallback is the
+renderer's decision, never an agent's: a recovery render keeps `--tts openai`
+(docs/news-video.md).

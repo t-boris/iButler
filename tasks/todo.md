@@ -1,6 +1,85 @@
 # OpenClaw Multi-Agent Pipeline — Setup Plan
 
 ---
+## PLAN — News-video narration: Milena instead of the real voice, «точка» read aloud (2026-12-03, APPROVED)
+
+Owner, 2026-12-03: «Не работает озвучка butler news — используется default голос, он ужасен и читает точки. Чини как
+было раньше… то же самое насчёт Bamberg news». Answers 2026-12-03: whole plan approved (incl. the edge-tts upgrade);
+Bamberg voice = edge Dmitry as before (prompt + cron follow AGENTS.md); a degraded voice = publish + Telegram notice.
+
+Evidence (run.json of every kept run, dispatch logs, whisper transcript of the published MP4s):
+- **Butler**: cedar (OpenAI) on every run through 12-02. 12-03 morning + evening are `macos Milena`. Chain: the Claude
+  worker renders in a foreground Bash call; the render takes ~20 min, the Bash tool caps at 10 min and backgrounds it,
+  the worker's session ends, the render dies (14 of 22 cedar clips already paid). Butler's recovery dispatches then
+  chose a "free" voice (renderer does not reuse already-synthesized audio, so re-running cedar would pay twice):
+  `--tts edge` (broken, see below) → `--tts macos` → Milena. Evening copied «the same proven method» (`--tts macos`).
+- **Bamberg**: `--tts edge` on every run (its AGENTS.md says «edge only, never OpenAI TTS»; its worker prompt and cron
+  say «MUST pass --tts openai» — the agent notices the conflict and follows AGENTS.md; unchanged since 2026-08-01).
+  edge-tts 7.2.8 gets HTTP 403 from Microsoft on every call since at least 2026-11-19 (older runs pruned) → the
+  renderer silently falls back to Milena per scene; the warning sits in run.json, nobody is told.
+- **«Точка»**: narration like `…минимума[pause:0.3]. Также…` — `_narration_script` splits at the marker and leaves a
+  lone "." fragment; `say` reads it as «точка» (transcript: «…минимума. Точка. Также…», «кодекса. Точка. Точка.
+  Точка.»). edge returns *no audio* for a lone "." → that scene would fall to Milena too. OpenAI path is immune (it
+  strips markers from the whole text) — which is why it never showed while cedar was in use.
+- edge-tts 7.4.2 (isolated install in the scratchpad) passes the handshake: Dmitry and Svetlana synthesize; one call
+  hit a transient «connection closed before audio» → needs a retry.
+
+- [x] 1. Parser: `_narration_script` drops fragments with no letter/digit and strips punctuation left at the start of
+      a chunk after a marker. Tests: `[pause]. ` / `[breath], ` / `[pause]…` produce no punctuation-only part; text
+      and pauses otherwise unchanged; mutation check (test fails on the old parser).
+- [x] 2. `_tts_edge`: retry a failed fragment (3 attempts, short backoff) before raising. Test with a fake module.
+- [x] 3. Upgrade edge-tts 7.2.8 → 7.4.2 in `/opt/miniconda3` (library version bump — needs approval). Live check:
+      synthesize a real narration with Dmitry.
+- [x] 4. Resume without paying twice: a scene's audio is reused when a sidecar records the same narration hash,
+      provider, voice, rate and tempo; written only after a successful synthesis. Re-running the same render command
+      into the same run dir then finishes with the same voice. Tests: reuse on match, re-synthesis on any mismatch.
+- [x] 5. Render survives the worker's 10-minute Bash limit: `butler-news-video render … --detach` (detached session,
+      log + pid next to the run dir) and `butler-news-video wait <run-dir> --timeout 540` (0 = done, 3 = still running,
+      1 = failed with log tail). Worker prompt, skill, docs/news-video.md: detach + repeat `wait`; recovery = the SAME
+      command (same `--tts`) into the SAME run dir, never a cheaper voice.
+- [x] 6. Voice degradation is visible (owner's choice, see questions): record `voice_degraded` + scenes in run.json and
+      either refuse publication or publish with a Telegram notice.
+- [x] 7. Bamberg: resolve AGENTS.md vs worker prompt to the owner's chosen voice; port items 1–2 (+4/6 if chosen) to
+      the Bamberg renderer copy (it is the 2026-10-24 version; patch only the voice functions, no wider sync).
+- [x] 8. Deploy to `~/.openclaw/workspace-butler` and `workspace-bamberg-news`; full test suites; one real render of a
+      short episode per bot with the new voice path; transcript check for «точка».
+- [x] 9. Memory + `tasks/lessons.md`.
+
+Not changed: OpenAI cedar for Butler (standing authorization 2026-07-19), schedules, publish/YouTube flow, the
+uncommitted work already in this branch (`authorize_narration_export`, BUG-014 audio filters) — kept as is.
+
+### Review (2026-12-03)
+
+Done and deployed (backups: `workspace-butler/backups/news-video-voice-fix-2026-12-03/`,
+`workspace-bamberg-news/backups/*.pre-voice-fix-2026-12-03`, `~/.openclaw/cron/jobs.json.pre-bamberg-voice-2026-12-03`):
+- Parser: punctuation-only fragments never reach a voice. edge retry (3 attempts) + render-wide `voice_health`: a voice
+  that failed a whole scene gets one attempt in later scenes until it works again (added after a live render lost 5/10
+  scenes to a minutes-long edge outage and took 9.6 min; edge-tts 7.4.2 already retries internally).
+- Fallback chain per scene (openai → edge only if export allowed → macOS Milena; never silent): `run.json`
+  `voice_fallbacks` + `scene_count`; the renderer sends ONE Telegram notice through `butler-notify`
+  (`render/voice-notice.json`), for Butler and Bamberg alike (neither schedule sends the video to Telegram).
+- `render --detach` + `wait` (0/9/5/4); `render_status` also reads bare pids that agents wrote themselves (found on the
+  live 12-03 recovery runs: `wait` crashed on them) and rejects a reused pid.
+- edge-tts 7.2.8 → 7.4.2 in /opt/miniconda3 (no other package changed).
+- Butler: worker prompt rule 13, SKILL step 9, docs/news-video.md («Voice and interrupted renders»), both cron payloads.
+  Bamberg: `bin/bamberg-news` default `--tts edge`, worker prompt + both cron payloads now say edge Dmitry (= AGENTS.md).
+  Repo copies of prompts/skill/cron texts re-synced from live (they were months stale); README updated.
+
+Verification:
+- Tests: news-video 84 OK; bamberg-news 19 OK; portable `test_voice.py` (21) OK against the live Bamberg copy.
+- Real Butler render (deployed CLI, `--tts openai --detach`, then `wait`) of today's evening intro + Waukegan + outro:
+  cedar, no fallback, $0.06; whisper: «…до двухлетнего минимума. Также…» — no «точка».
+- Real Bamberg render of today's evening episode #1 (deployed CLI, default voice): edge outage, 5/10 scenes Milena,
+  notice sent (to Boris's Telegram — a test render; told him). #2 (live code, notifier redirected): 10/10 Dmitry,
+  3.1 min, 553 words, no «точка».
+- `wait` on the real 12-03 recovery runs: `rendered` (Milena) — the reported problem, now visible.
+
+Open / not done:
+- Bamberg still renders in the foreground (no `--detach`): a long edge outage can still approach the 10-minute cap.
+- Butler's backup voice is Milena because the core export policy forbids narration to Microsoft (owner's choice).
+- Today's two Butler episodes and Bamberg's stay as published (Milena); re-render only on the owner's word.
+
+---
 ## PLAN — Microphone speech is never a command (2026-11-02, owner decision)
 
 Owner, 2026-11-02: «Butler должен слушать всё, что я говорю, но никогда не воспринимать это как команду, пока я ему не

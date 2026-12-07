@@ -398,17 +398,16 @@ Before any render, run:
 
 ```sh
 ./bin/bamberg-news validate runs/news-video/drafts/<RUN_ID>/episode.json
-./bin/bamberg-news render runs/news-video/drafts/<RUN_ID>/episode.json --tts openai \
-  --approve-paid-api "boris:2026-07-19:standing-auth-openai-tts" --max-usd 2.50
+./bin/bamberg-news render runs/news-video/drafts/<RUN_ID>/episode.json --tts edge
 ```
 
-OpenAI TTS is the ONLY authorized paid call (Boris's standing authorization
-2026-07-19, «мы теперь используем openai для tts»; the renderer auto-falls back
-to free edge-tts, then macOS, if it fails). You MUST pass `--tts openai`
-exactly as shown — choosing `--tts edge` yourself (even for a test run, «чтобы
-сэкономить») is a policy violation: the fallback decision belongs to the
-renderer, never to you. Do not call Veo, any other paid API,
-a raw YouTube API or any raw Telegram send command. Do not upload from this
+The voice is the free Microsoft neural voice `ru-RU-DmitryNeural` (edge-tts; Boris
+2026-12-03: «edge Dmitry, как было»; AGENTS.md). Pass `--tts edge` exactly as
+shown — never `--tts openai`, `--tts macos` or another voice. If the voice
+service fails, the renderer itself falls back to the offline macOS voice,
+records it in `run.json`, and the upload step tells Boris in Telegram: the
+fallback decision belongs to the renderer, never to you. Do not call Veo, any
+paid API, a raw YouTube API or any raw Telegram send command. Do not upload from this
 worker; the schedule does it only after a successful validated render.
 
 On success print exactly:

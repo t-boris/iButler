@@ -46,7 +46,7 @@ def _parser() -> argparse.ArgumentParser:
     render = sub.add_parser("render", help="validate and render a Bamberg episode")
     render.add_argument("episode")
     render.add_argument("--output-dir")
-    render.add_argument("--tts", choices=("openai", "edge", "macos", "none"), default="openai")
+    render.add_argument("--tts", choices=("openai", "edge", "macos", "none"), default="edge")
     render.add_argument("--approve-paid-api", help="authorization reference for openai TTS")
     render.add_argument("--max-usd", type=float, help="hard cap for paid TTS")
     render.add_argument("--voice")

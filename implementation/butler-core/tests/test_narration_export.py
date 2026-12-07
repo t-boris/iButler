@@ -1,8 +1,7 @@
 """W5 compatibility: the installed ``news_video`` asks the core before narration leaves the machine.
 
 The installed library is copied next to a stand-in core client and driven by the
-workspace interpreter. A refused or unreachable core degrades the episode to the
-offline macOS voice; nothing is synthesized in these tests.
+workspace interpreter. A refused or unreachable core stops an OpenAI-voiced episode; nothing is synthesized in these tests.
 """
 from support import require_files
 import json
@@ -72,8 +71,8 @@ class NarrationExportTest(unittest.TestCase):
 
     def test_authorized_openai_narration_keeps_its_voice_and_records_the_export(self):
         result, calls = authorize(harness(self.root, "ok"), "openai")
-        self.assertEqual(result[:3], ["openai", "cedar", True])
-        self.assertEqual([c["kind"] for c in calls], ["export.narration.openai", "export.narration.edge"])
+        self.assertEqual(result[:3], ["openai", "cedar", False])
+        self.assertEqual([c["kind"] for c in calls], ["export.narration.openai"])
         self.assertEqual(calls[0]["params"], {"episode_id": "daily-2026-10-24-morning", "chars": 24})
         self.assertEqual((calls[0]["persona"], calls[0]["principal"]), ("butler", "agent:butler"))
         self.assertEqual(calls[0]["key"], "narration:daily-2026-10-24-morning:openai")
@@ -81,14 +80,12 @@ class NarrationExportTest(unittest.TestCase):
     def test_edge_denied_for_butler_only_blocks_the_edge_fallback(self):
         result, _ = authorize(harness(self.root, "deny-edge"), "openai")
         self.assertEqual(result[:3], ["openai", "cedar", False])
-        self.assertIn("edge narration export not authorized", result[3][0])
+        self.assertEqual(result[3], [])
 
-    def test_denied_or_unreachable_core_renders_offline(self):
+    def test_denied_or_unreachable_core_stops_openai_render(self):
         for mode in ("deny-all", "down"):
-            result, _ = authorize(harness(self.root, mode), "openai")
-            self.assertEqual(result[0], "macos", mode)
-            self.assertFalse(result[2])
-            self.assertIn("offline macOS voice", result[3][0])
+            with self.assertRaisesRegex(AssertionError, "refusing to change the requested voice"):
+                authorize(harness(self.root, mode), "openai")
 
     def test_switch_off_and_local_voices_never_ask_the_core(self):
         result, calls = authorize(harness(self.root, "off"), "openai")

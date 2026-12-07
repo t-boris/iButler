@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+import os
 import subprocess
 import shutil
 import tempfile
@@ -257,7 +258,7 @@ class NewsVideoRenderTests(unittest.TestCase):
             video_stream = next(stream for stream in streams if stream["codec_type"] == "video")
             audio_stream = next(stream for stream in streams if stream["codec_type"] == "audio")
             self.assertEqual("h264", video_stream["codec_name"])
-            self.assertEqual((360, 640), (video_stream["width"], video_stream["height"]))
+            self.assertEqual((640, 360), (video_stream["width"], video_stream["height"]))
             self.assertEqual("aac", audio_stream["codec_name"])
             self.assertGreater(first["duration_seconds"], 3.0)
 
@@ -343,6 +344,29 @@ class NewsVideoRenderTests(unittest.TestCase):
                 news_video.create_scene_card(episode, scene, episode_dir=Path(temp), out_path=out)
                 self.assertGreater(out.stat().st_size, 5000, diagram["type"])
 
+    def test_retention_keeps_three_and_preserves_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            for i in range(5):
+                run = root / f"run-{i}"
+                run.mkdir()
+                episode = {"episode_id": run.name, "coverage": {"inputs_checked": [f"Research/report-{i}.md"]}}
+                (run / "episode.json").write_text(json.dumps(episode), encoding="utf-8")
+                (run / "run.json").write_text(json.dumps({"episode_id": run.name}), encoding="utf-8")
+                (run / "SUCCESS").write_text("ok", encoding="utf-8")
+                os.utime(run / "SUCCESS", ns=(i + 1, i + 1))
+            unrelated = root / "unrelated"
+            unrelated.mkdir()
+            (unrelated / "keep").write_text("keep", encoding="utf-8")
+            with mock.patch.object(news_video, "RUNS_ROOT", root):
+                with news_video._locked_run_dir(root / "run-0"):
+                    news_video._prune_completed_runs(root / "run-4")
+                    self.assertTrue((root / "run-0").exists())
+                news_video._prune_completed_runs(root / "run-4")
+                self.assertEqual(["run-2", "run-3", "run-4"], sorted(p.name for p in root.glob("run-*")))
+                self.assertTrue((unrelated / "keep").exists())
+                self.assertIn("Research/report-0.md", news_video.covered_research(runs_root=root))
+
     def test_covered_research_collects_reports_from_rendered_runs(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             runs_root = Path(temp)
@@ -406,7 +430,8 @@ class NewsVideoRenderTests(unittest.TestCase):
             def fake_macos(text: str, path: Path, *, voice: str, rate: int, tempo: float) -> None:
                 self.assertEqual(news_video.MACOS_FALLBACK_VOICE, voice)
                 self.assertEqual(news_video.TTS_TEMPO, tempo)
-                news_video._silence(path, 1.0)
+                news_video._run([news_video.FFMPEG, "-v", "error", "-f", "lavfi", "-i",
+                                 "sine=frequency=440:duration=1", str(path)])
 
             with mock.patch.object(news_video, "_tts_edge", side_effect=news_video.RenderError("offline")):
                 with mock.patch.object(news_video, "_tts_macos", side_effect=fake_macos) as macos:
@@ -422,7 +447,8 @@ class NewsVideoRenderTests(unittest.TestCase):
             macos.assert_called_once()
             self.assertTrue(out_path.is_file())
             self.assertGreaterEqual(seconds, 2.0)
-            self.assertTrue(any("fell back to macOS" in warning for warning in warnings))
+            [fallback] = news_video.voice_fallbacks(warnings)
+            self.assertEqual(f"macos {news_video.MACOS_FALLBACK_VOICE}", fallback["used"])
 
     def test_edge_tts_rejects_non_edge_voice_names(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -475,7 +501,7 @@ class NewsVideoRenderTests(unittest.TestCase):
                 self.assertFalse((run_dir / "publish" / "telegram.json").exists())
 
                 ok = subprocess.CompletedProcess([], 0, stdout='{"ok":true}', stderr="")
-                with mock.patch.object(news_video, "_run", side_effect=[ok, ok]) as runner:
+                with mock.patch.object(news_video, "_verify_final"), mock.patch.object(news_video, "_run", side_effect=[ok, ok]) as runner:
                     receipt = news_video.publish_run(
                         run_dir,
                         approval="cron:news-video-morning (Boris scheduled 05:00 delivery)",
@@ -486,7 +512,7 @@ class NewsVideoRenderTests(unittest.TestCase):
                 self.assertTrue(receipt["quiet_hours_bypassed"])
                 self.assertEqual(2, runner.call_count)
 
-                with mock.patch.object(news_video, "_run") as duplicate_runner:
+                with mock.patch.object(news_video, "_verify_final"), mock.patch.object(news_video, "_run") as duplicate_runner:
                     duplicate = news_video.publish_run(
                         run_dir,
                         approval="cron:news-video-morning",
@@ -505,7 +531,7 @@ class LandscapeFormatTests(unittest.TestCase):
     window that shows maps whole and changes its picture (Boris 2026-08-01)."""
 
     def test_format_and_tempo_follow_the_profile(self) -> None:
-        self.assertEqual((1080, 1920, 30), news_video.episode_format({"profile": "daily"}))
+        self.assertEqual((1920, 1080, 30), news_video.episode_format({"profile": "daily"}))
         self.assertEqual((1920, 1080, 30), news_video.episode_format({"profile": "bamberg-daily"}))
         self.assertEqual(news_video.TTS_TEMPO, news_video.episode_tempo({"profile": "daily"}))
         self.assertEqual(1.0, news_video.episode_tempo({"profile": "bamberg-daily"}))
