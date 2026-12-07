@@ -1,7 +1,7 @@
 """BUG-039: operations whose outcome is unknown must not sit unseen and unchecked for weeks.
 
-On 2026-12-07 fifteen operations (eleven vault writes of 2026-11-14..17 and three mail scans) were still in
-``needs_reconciliation`` with no resolution. Each had been looked at exactly once, the owner had been told once, and
+On 2026-12-07 fourteen operations (eleven vault writes of 2026-11-14..17 and three mail scans; the report counted
+fifteen) were still in ``needs_reconciliation`` with no resolution. Each had been looked at exactly once, the owner had been told once, and
 nothing ever looked at them again or put them in front of the owner again.
 
 * the daily attention digest lists them with the commands that record the owner's check and the last thing an
@@ -32,7 +32,7 @@ def at(day, hour, minute=0):
 
 class UnresolvedCase(CoreCase):
     def unresolved(self, key="u1", kind="test.write", script=("ambiguous",), supported=False):
-        """An operation whose first look found nothing conclusive, as the 15 on 2026-12-07 were."""
+        """An operation whose first look found nothing conclusive, as the 14 on 2026-12-07 were."""
         self.adapter.script, self.adapter.reconcile_supported = list(script), supported
         op = self.core.submit(self.request(kind=kind, key=key), "system2")
         self.assertEqual(self.core.operations.run(op["id"]), "needs_reconciliation")
