@@ -81,7 +81,9 @@ class VaultAdapter(Adapter):
         except (NotDispatched, Ambiguous) as error:
             return UNKNOWN, {"reason": f"vault check unavailable: {error.detail}"}
         if result.returncode:
-            return UNKNOWN, {"reason": "vault check failed"}
+            # BUG-039: keep what the library said; the bare words "vault check failed" hid the cause of 11 stuck writes.
+            tail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or [""]
+            return UNKNOWN, {"reason": f"vault check failed: exit {result.returncode}: {tail[0][:120]}".rstrip(": ")}
         try:
             payload = json.loads(result.stdout)
         except ValueError:

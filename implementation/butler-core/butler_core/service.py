@@ -89,6 +89,7 @@ class Core:
         self.scheduler.every(60, "backburner", self.schedule_backburner)
         self.scheduler.every(600, "system3", self.lessons.maybe_run)
         self.scheduler.every(600, "approval-expiry", self.expire_stale_approvals)
+        self.scheduler.every(600, "reconcile-recheck", self.recheck_unresolved, delay=90)
         self.scheduler.every(600, "attention", self.attention.maybe_send)
         self.scheduler.every(120, "channel-watchdog", self.channels.tick, delay=60)
         if workers:
@@ -132,6 +133,15 @@ class Core:
         """End the wait of operations nobody approved within ``approval.expire_days`` (default 7); they are not executed."""
         days = self.approval_expire_days()
         return {"expired": self.operations.expire_waiting(days * 86400, days)}
+
+    def recheck_unresolved(self):
+        """BUG-039: look again at operations that wait for the owner's check, on the reconcile pool. Only proof that the
+        effect exists changes anything (see ``Operations.reconcile``); the rest is recorded as evidence for the owner."""
+        started = []
+        for op_id in self.operations.due_for_recheck():
+            if self.scheduler.pool("reconcile").submit(op_id, lambda op_id=op_id: self.operations.reconcile(op_id, recheck=True)):
+                started.append(op_id)
+        return {"rechecked": len(started)}
 
     def track_running(self):
         for row in self.store.query("SELECT id FROM operations WHERE state='running'"):
