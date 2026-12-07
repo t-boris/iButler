@@ -52,19 +52,121 @@ from lib import cost as cost_mod
 
 TaskKind = Literal["architecture", "code", "review", "research", "documentation", "tests", "curate", "classify", "news", "video", "backburner"]
 
-CLAUDE_BIN = "/Users/boris/.local/bin/claude"
+_TELEGRAM_ID_RE = re.compile(r"-?[0-9]{5,20}")
+_NVM_V22_RE = re.compile(r"^v22\.(\d+)(?:\.(\d+))?$")
+
+
+def _load_runtime_config() -> dict:
+    """Read shared ~/.local/share/butler-core/runtime.json (or BUTLER_RUNTIME_CONFIG) safely (BUG-043)."""
+    override = os.environ.get("BUTLER_RUNTIME_CONFIG", "").strip()
+    path = Path(override).expanduser() if override else (Path.home() / ".local/share/butler-core/runtime.json")
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or (data.get("schema") not in (None, 1)):
+        return {}
+    return data
+
+
+def _normalize_node_bin(raw: Optional[str]) -> str:
+    if not raw or not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    path = Path(text).expanduser()
+    if path.name == "node" or path.is_file():
+        return str(path.parent)
+    return str(path)
+
+
+def _resolve_node_bin() -> str:
+    """Resolve Node bin directory: BUTLER_NODE_BIN -> runtime.json -> NVM v22.* -> PATH/Homebrew."""
+    override = _normalize_node_bin(os.environ.get("BUTLER_NODE_BIN"))
+    if override:
+        return override
+    configured = _normalize_node_bin(_load_runtime_config().get("node_bin"))
+    if configured:
+        return configured
+    home = Path.home()
+    nvm_root = home / ".nvm/versions/node"
+    try:
+        entries = list(nvm_root.iterdir())
+    except OSError:
+        entries = []
+    v22: list[tuple[tuple[int, int], Path]] = []
+    for entry in entries:
+        match = _NVM_V22_RE.fullmatch(entry.name)
+        if match and (entry / "bin/node").is_file() and os.access(entry / "bin/node", os.X_OK):
+            v22.append(((int(match.group(1)), int(match.group(2) or 0)), entry / "bin"))
+    if v22:
+        v22.sort(key=lambda item: item[0], reverse=True)
+        return str(v22[0][1])
+    for candidate in (home / ".openclaw/tools/node/bin", home / ".nvm/current/bin"):
+        if (candidate / "node").is_file() and os.access(candidate / "node", os.X_OK):
+            return str(candidate)
+    located = shutil.which("node")
+    if located:
+        return str(Path(located).parent)
+    for candidate in (Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+        if (candidate / "node").is_file() and os.access(candidate / "node", os.X_OK):
+            return str(candidate)
+    return ""
+
+
+def _parse_telegram_id(value: object) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    text = str(value).strip()
+    if text.startswith("telegram:"):
+        text = text.removeprefix("telegram:").strip()
+    return text if _TELEGRAM_ID_RE.fullmatch(text) else ""
+
+
+def _resolve_owner_telegram_id() -> str:
+    """Resolve owner numeric Telegram id: BUTLER_OWNER_TELEGRAM_ID -> runtime.json -> openclaw.json."""
+    override = _parse_telegram_id(os.environ.get("BUTLER_OWNER_TELEGRAM_ID"))
+    if override:
+        return override
+    configured = _parse_telegram_id(_load_runtime_config().get("owner_telegram_id"))
+    if configured:
+        return configured
+    oc_path = Path.home() / ".openclaw/openclaw.json"
+    try:
+        if oc_path.is_symlink() or not oc_path.is_file() or oc_path.stat().st_size > 2 * 1024 * 1024:
+            return ""
+        data = json.loads(oc_path.read_text(encoding="utf-8"))
+        allow = data.get("channels", {}).get("telegram", {}).get("accounts", {}).get("butler", {}).get("allowFrom", [])
+        if isinstance(allow, list):
+            ids = [parsed for item in allow if (parsed := _parse_telegram_id(item))]
+            if len(ids) == 1:
+                return ids[0]
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _owner_session_key() -> str:
+    owner = _resolve_owner_telegram_id()
+    return f"agent:butler:telegram:direct:{owner}" if owner else ""
+
+
+CLAUDE_BIN = str(Path.home() / ".local" / "bin" / "claude")
+# Node runtime for the openclaw CLI. Must match the Node the gateway itself runs on
+# (launchd: ~/.nvm/versions/node/v22.*/bin/node, published via runtime.json). Do NOT use Homebrew node@24:
+# it is linked against libsimdjson.33 and died on the 2026-10 simdjson upgrade
+# (every dispatch wake exited -6 from 2026-10-10 to 2026-10-23).
+NODE_BIN = _resolve_node_bin()
 CODEX_BIN_CANDIDATES = [
     "/opt/homebrew/bin/codex",
-    "/Users/boris/.nvm/versions/node/v22.22.3/bin/codex",
+    *([f"{NODE_BIN}/codex"] if NODE_BIN else []),
     "/Applications/ChatGPT.app/Contents/Resources/codex",
 ]
 OPENCLAW_BIN = "/opt/homebrew/bin/openclaw"
-# Node runtime for the openclaw CLI. Must match the Node the gateway itself runs on
-# (launchd: ~/.nvm/versions/node/v22.22.3/bin/node). Do NOT use Homebrew node@24:
-# it is linked against libsimdjson.33 and died on the 2026-10 simdjson upgrade
-# (every dispatch wake exited -6 from 2026-10-10 to 2026-10-23).
-NODE_BIN = "/Users/boris/.nvm/versions/node/v22.22.3/bin"
-WORKSPACE  = Path("/Users/boris/.openclaw/workspace-butler")
+WORKSPACE  = Path.home() / ".openclaw" / "workspace-butler"
 DISPATCH_ROOT = WORKSPACE / "state" / "dispatches"
 
 # ── Task-completion wake (autonomous continuation) ──────────────────
@@ -72,7 +174,7 @@ DISPATCH_ROOT = WORKSPACE / "state" / "dispatches"
 # can react / continue the goal. Bounded by CHAIN_DEPTH_CAP to stop runaway
 # dispatch→wake→dispatch loops. (Decisions: Boris 2026-05-30 — autonomous, all
 # async tasks, silent in quiet hours.)
-BUTLER_SESSION_KEY = "agent:butler:telegram:direct:253483520"
+BUTLER_SESSION_KEY = _owner_session_key()
 CHAIN_DEPTH_CAP = 20
 QUIET_START_HOUR = 22   # 22:00 local (CT) — inclusive
 QUIET_END_HOUR   = 8    # 08:00 local (CT) — exclusive
@@ -209,9 +311,9 @@ def _codex_bin() -> str:
     raise RuntimeError(f"codex CLI not found; tried: {', '.join(CODEX_BIN_CANDIDATES)}")
 
 ALLOWED_PROJECT_ROOTS = [
-    "/Users/boris/Projects",
-    "/Users/boris/github.com",
-    "/Users/boris/.openclaw/workspace-butler",
+    str(Path.home() / "Projects"),
+    str(Path.home() / "github.com"),
+    str(WORKSPACE),
 ]
 
 
@@ -523,7 +625,9 @@ def start_dispatch(
     monitor_cmd = [sys.executable, "-m", "lib.dispatch", "_monitor", dispatch_id]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(WORKSPACE)
-    env["BUTLER_NOTIFY_TARGET"]  = env.get("BUTLER_NOTIFY_TARGET",  "253483520")
+    owner_target = env.get("BUTLER_NOTIFY_TARGET") or _resolve_owner_telegram_id()
+    if owner_target:
+        env["BUTLER_NOTIFY_TARGET"] = owner_target
     env["BUTLER_NOTIFY_ACCOUNT"] = env.get("BUTLER_NOTIFY_ACCOUNT", "butler")
     env["BUTLER_NOTIFY_PREFIX"]  = f"[{task_kind}:{dispatch_id[-6:]}]"
     env["PATH"] = f"{WORKSPACE}/bin:" + env.get("PATH", "")
@@ -645,14 +749,23 @@ def _wake_butler(dispatch_id: str, meta: dict, exit_code: int, chain_depth: int,
         lines.insert(0, note)
     message = "\n".join(lines)
 
-    cmd = [OPENCLAW_BIN, "agent", "--session-key", BUTLER_SESSION_KEY,
+    fail_log = WAKE_FAIL_LOG
+    session_key = BUTLER_SESSION_KEY or _owner_session_key()
+    if not session_key:
+        if record:
+            _record_pending_wake(dispatch_id, kind, exit_code, "owner Telegram id not configured")
+        _log_wake_failure(fail_log, f"wake of {dispatch_id} skipped: owner Telegram id not configured")
+        return "failed"
+
+    cmd = [OPENCLAW_BIN, "agent", "--session-key", session_key,
            "--message", message, "--timeout", str(WAKE_TIMEOUT_SECONDS)]
     if not quiet:
         cmd.append("--deliver")
 
     env = os.environ.copy()
-    env["PATH"] = f"{NODE_BIN}:" + env.get("PATH", "")
-    fail_log = WAKE_FAIL_LOG
+    node_bin = NODE_BIN or _resolve_node_bin()
+    if node_bin:
+        env["PATH"] = f"{node_bin}:" + env.get("PATH", "")
 
     # Single global wake lock — NON-BLOCKING. If another wake is already running
     # (butler session busy), skip-fast and record for catch-up rather than stacking

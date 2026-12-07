@@ -14,11 +14,11 @@ import subprocess
 import time
 from pathlib import Path
 
+from .. import runtime
 from . import telegram
 from .base import UNKNOWN, Adapter, Ambiguous, NotDispatched, Rejected
 
 OPENCLAW = "/opt/homebrew/bin/openclaw"
-NODE_BIN = str(Path.home() / ".nvm/versions/node/v22.22.3/bin")
 LOCKS = Path.home() / ".openclaw" / "tmp" / f"openclaw-{os.getuid()}"
 PRE_HANDSHAKE = re.compile(r"ECONNREFUSED|ENOENT|gateway connect failed|gateway closed before ready|"
                            r"connect ECONN|not yet ready|gateway is not running", re.I)
@@ -28,7 +28,8 @@ REJECTED = re.compile(r"chat not found|bot was blocked|forbidden|unknown account
 
 def environment():
     env = dict(os.environ)
-    env["PATH"] = f"{NODE_BIN}:" + env.get("PATH", "/usr/bin:/bin")
+    node_bin = runtime.node_bin_dir(env=env)
+    env["PATH"] = runtime.build_path(node_bin, env.get("PATH", "/usr/bin:/bin"))
     return env
 
 

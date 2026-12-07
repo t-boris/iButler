@@ -18,17 +18,23 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from butler_core import runtime
+
 EVIDENCE = ROOT / "evidence"
 HOME = Path.home()
 WORKSPACE = HOME / ".openclaw/workspace-butler"
 AMBIENT = ROOT.parent / "ambient-awareness"
-NODE = HOME / ".nvm/versions/node/v22.22.3/bin"
+NODE = runtime.node_bin_dir(home=HOME)
+NODE_EXEC = str(NODE / "node") if NODE is not None else "node"
 RUNTIME_PYTHON = HOME / ".openclaw/tools/butler-core/.venv/bin/python"
 
 SUITES = [
     ("butler-core-unit", [sys.executable, "-m", "unittest", "discover", "-s", "tests"], ROOT, {}),
     ("butler-core-system1", [str(RUNTIME_PYTHON), "-m", "unittest", "discover", "-s", "tests", "-p", "test_system1.py"], ROOT, {}),
-    ("bridge-node", [str(NODE / "node"), "--test", "test/bridge.test.js"], ROOT / "bridge", {"PATH": f"{NODE}:{os.environ.get('PATH', '')}"}),
+    ("bridge-node", [NODE_EXEC, "--test", "test/bridge.test.js"], ROOT / "bridge",
+     {"PATH": runtime.build_path(NODE, os.environ.get("PATH", ""))}),
     ("ambient-unit", [str(AMBIENT / ".venv/bin/python"), "-m", "unittest", "discover", "-s", "tests"], AMBIENT, {}),
     ("workspace-butler", ["/opt/miniconda3/bin/python", "-m", "unittest", "discover", "-s", "tests"], WORKSPACE, {"PYTHONPATH": str(WORKSPACE)}),
 ]

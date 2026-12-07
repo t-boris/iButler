@@ -36,7 +36,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 
 SCHEMA_VERSION = "butler.news-video/v1"
-DEFAULT_WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")
+DEFAULT_WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
 RUNS_ROOT = Path(os.environ.get("BUTLER_NEWS_VIDEO_RUNS", DEFAULT_WORKSPACE / "runs" / "news-video"))
 
 FFMPEG = "/opt/homebrew/bin/ffmpeg"
@@ -53,7 +53,7 @@ CONCAT_AUDIO_FILTER = "aresample=async=1:first_pts=0"
 AUDIO_PACKET_SECONDS = 1024 / 48000  # one AAC packet at 48 kHz
 SAY = "/usr/bin/say"
 PYTHON = "/opt/miniconda3/bin/python"
-OPENAI_TTS_CLI = "/Users/boris/.codex/skills/speech/scripts/text_to_speech.py"
+OPENAI_TTS_CLI = str(Path.home() / ".codex" / "skills" / "speech" / "scripts" / "text_to_speech.py")
 
 ALLOWED_TTS_PROVIDERS = {"edge", "macos", "openai", "none"}
 # Free Microsoft neural voices via edge-tts; no API key and no billing involved.
@@ -70,7 +70,7 @@ OWNER_NOTIFY = Path("/Users/boris/.openclaw/workspace-butler/bin/butler-notify")
 # The gateway refuses outbound local media from workspace-* directories; only
 # state-level roots such as ~/.openclaw/media are allowed, so publish stages
 # artifacts there before sending.
-OPENCLAW_MEDIA_STAGING = Path("/Users/boris/.openclaw/media/news-video")
+OPENCLAW_MEDIA_STAGING = Path.home() / ".openclaw" / "media" / "news-video"
 BUTLER_TIMEZONE = "America/Chicago"
 
 FONT_REGULAR = "/System/Library/Fonts/Supplemental/Arial.ttf"
@@ -4285,12 +4285,48 @@ def covered_research(days: int = 14, *, runs_root: Path | None = None, now: dt.d
     return sorted(covered)
 
 
+def _default_owner_telegram_id() -> str | None:
+    """Resolve owner numeric Telegram chat id from env, runtime.json, or openclaw.json (BUG-043)."""
+    def _parse(value: object) -> str | None:
+        if isinstance(value, bool) or value is None:
+            return None
+        text = str(value).strip().removeprefix("telegram:").strip()
+        return text if re.fullmatch(r"-?[0-9]{5,20}", text) else None
+
+    override = _parse(os.environ.get("BUTLER_OWNER_TELEGRAM_ID"))
+    if override:
+        return override
+    cfg_env = os.environ.get("BUTLER_RUNTIME_CONFIG", "").strip()
+    cfg_path = Path(cfg_env).expanduser() if cfg_env else (Path.home() / ".local/share/butler-core/runtime.json")
+    try:
+        if not cfg_path.is_symlink() and cfg_path.is_file() and cfg_path.stat().st_size <= 65536:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("schema") in (None, 1):
+                found = _parse(data.get("owner_telegram_id"))
+                if found:
+                    return found
+    except (OSError, ValueError):
+        pass
+    oc_path = Path.home() / ".openclaw/openclaw.json"
+    try:
+        if not oc_path.is_symlink() and oc_path.is_file() and oc_path.stat().st_size <= 2 * 1024 * 1024:
+            data = json.loads(oc_path.read_text(encoding="utf-8"))
+            allow = data.get("channels", {}).get("telegram", {}).get("accounts", {}).get("butler", {}).get("allowFrom", [])
+            if isinstance(allow, list):
+                ids = [parsed for item in allow if (parsed := _parse(item))]
+                if len(ids) == 1:
+                    return ids[0]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def publish_run(
     run_dir: str | Path,
     *,
     approval: str | None,
     account: str = "butler",
-    target: str = "253483520",
+    target: str | None = None,
     summary: str | None = None,
     dry_run: bool = False,
     allow_quiet_hours: bool = False,
@@ -4302,6 +4338,13 @@ def publish_run(
     the canonical run root can be sent, and a durable partial receipt prevents
     re-sending the MP4 if the credits upload needs a retry.
     """
+    if target is None:
+        target = _default_owner_telegram_id()
+        if not target:
+            raise ValidationError(
+                "Telegram target is not configured (pass target/--target, set BUTLER_OWNER_TELEGRAM_ID, "
+                "or publish runtime.json)"
+            )
     resolved = Path(run_dir).expanduser().resolve()
     runs_root = RUNS_ROOT.expanduser().resolve()
     try:

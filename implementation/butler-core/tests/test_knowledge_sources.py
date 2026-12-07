@@ -24,6 +24,7 @@ class SourcesTest(unittest.TestCase):
         (self.ws / "lib/__init__.py").write_text("")
         for name in ("knowledge_sources.py", "lessons.py", "embeddings.py"):
             content = (SOURCE / "workspace/lib" / name).read_text()
+            content = content.replace('WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"', f'WORKSPACE = Path({str(self.ws)!r})')
             content = content.replace('WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")', f'WORKSPACE = Path({str(self.ws)!r})')
             (self.ws / "lib" / name).write_text(content)
         shutil.copy2(SOURCE / "butler_core/rules.py", self.ws / "lib/butler_rules.py")

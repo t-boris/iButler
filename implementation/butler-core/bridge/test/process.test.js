@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isGatewayProcess } from "../lib/process.js";
 
-const node = "/Users/boris/.nvm/versions/node/v22.22.3/bin/node";
+const node = "/opt/node/bin/node";
 const entry = "/opt/homebrew/lib/node_modules/openclaw/dist/index.js";
 
 test("the launch agent's command line is the gateway", () => {

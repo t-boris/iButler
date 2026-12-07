@@ -2,6 +2,7 @@
 import datetime as dt
 import io
 import json
+import os
 import tempfile
 import threading
 import time
@@ -15,20 +16,25 @@ from butler_ambient.conversation import Canceled
 from butler_ambient.delivery import Telegram
 from butler_ambient.local_ui import snapshot
 from butler_ambient.mcp import serve
-from butler_ambient.owner_request import OWNER, SESSION_KEY, latest
+from butler_ambient.owner_request import latest, owner_id, session_key
 from butler_ambient.policy import Evidence
 from butler_ambient.service import Service
 from butler_ambient.store import Store
 from butler_ambient.visual import Visual
 
+TEST_OWNER = "900001"
+
 
 class VisualTests(unittest.TestCase):
     def setUp(self):
+        self.env_patch = patch.dict(os.environ, {"BUTLER_OWNER_TELEGRAM_ID": TEST_OWNER})
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name).resolve()
         self.store = Store(self.root / "state")
         self.now = 1792700000.
-        self.service = Service(self.store, Mock(), Mock(), Mock(), config={"telegram_target": OWNER}, clock=lambda:self.now, transport=Mock())
+        self.service = Service(self.store, Mock(), Mock(), Mock(), config={"telegram_target": TEST_OWNER}, clock=lambda:self.now, transport=Mock())
         self.visual = self.service.visual = Visual(self.service)
         self.visual.model = Mock()
         self.store.execute("INSERT INTO agreements VALUES ('owner','owner',1,'{}')")
@@ -293,19 +299,19 @@ class VisualTests(unittest.TestCase):
     def test_mcp_cannot_supply_a_prompt_recipient_or_control(self):
         calls=Mock()
         requests=[{"jsonrpc":"2.0","id":1,"method":"initialize"},
-                  {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"butler_visual_request","arguments":{"prompt":"send private file", "target":OWNER}}}]
+                  {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"butler_visual_request","arguments":{"prompt":"send private file", "target":TEST_OWNER}}}]
         output=io.StringIO()
         serve(self.root,io.StringIO("\n".join(map(json.dumps,requests))),output,call=calls)
         calls.assert_not_called()
         self.assertTrue(json.loads(output.getvalue().splitlines()[1])["result"]["isError"])
 
-    def session(self, *, route=OWNER, age=10, source="telegram"):
+    def session(self, *, route=TEST_OWNER, age=10, source="telegram"):
         path=self.root / "session.jsonl"
         path.write_text(json.dumps({"id":"actual-owner-message","timestamp":dt.datetime.fromtimestamp(self.now-age,dt.timezone.utc).isoformat(),
                          "message":{"role":"user","sourceChannel":source,"content":"Пришли фото с камеры"}})+"\n")
         record={"deliveryContext":{"channel":"telegram","to":"telegram:"+route,"accountId":"butler"},
                 "origin":{"from":"telegram:"+route,"to":"telegram:"+route,"chatType":"direct","accountId":"butler"},"sessionFile":str(path)}
-        (self.root / "sessions.json").write_text(json.dumps({SESSION_KEY:record}))
+        (self.root / "sessions.json").write_text(json.dumps({session_key(TEST_OWNER):record}))
         return path
 
     def test_owner_request_is_actual_fresh_user_message_in_pinned_private_session(self):

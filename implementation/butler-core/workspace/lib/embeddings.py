@@ -46,7 +46,7 @@ MODEL = "embeddinggemma"
 DIM = 768
 INDEX_VERSION = "1"
 
-WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")
+WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
 DB_PATH = WORKSPACE / "state" / "memory-index.db"
 
 

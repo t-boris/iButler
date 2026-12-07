@@ -31,7 +31,7 @@ AGENT_PLIST = HOME / "Library/LaunchAgents" / f"{LABEL}.plist"
 OPENCLAW_CONFIG = HOME / ".openclaw/openclaw.json"
 PYTHON = "/opt/miniconda3/bin/python"
 OPENCLAW = "/opt/homebrew/bin/openclaw"
-NODE_BIN = HOME / ".nvm/versions/node/v22.22.3/bin"
+RUNTIME_CONFIG = STATE / "runtime.json"
 BRIDGE = RUNTIME / "bridge"
 BRIDGE_FILES = ("index.js", "package.json", "openclaw.plugin.json", "lib/bridge.js", "lib/core.js", "lib/process.js",
                 "lib/telegram.js")
@@ -361,8 +361,17 @@ def stage_bridge():
     return hashlib.sha256(b"".join((BRIDGE / n).read_bytes() for n in BRIDGE_FILES)).hexdigest()
 
 
+def _runtime():
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from butler_core import runtime
+    return runtime
+
+
 def openclaw(*args, check=True):
-    env = dict(os.environ, PATH=f"{NODE_BIN}:{os.environ.get('PATH', '')}")
+    rt = _runtime()
+    node = rt.node_bin_dir(home=HOME, config=RUNTIME_CONFIG)
+    env = dict(os.environ, PATH=rt.build_path(node, os.environ.get("PATH", "")))
     return subprocess.run([OPENCLAW, *map(str, args)], check=check, capture_output=True, text=True, env=env,
                           timeout=300)
 
@@ -379,6 +388,12 @@ def install_bridge():
         openclaw("config", "set", "messages.inbound.byChannel.telegram", DEBOUNCE_MS, "--strict-json")
     result = openclaw("plugins", "install", "--link", BRIDGE)
     return {"installed": True, "output": result.stdout.strip().splitlines()[-3:]}
+
+
+def write_runtime_config(path=RUNTIME_CONFIG, *, home=HOME, openclaw_config=OPENCLAW_CONFIG):
+    """Publish shared runtime settings (Node bin dir and owner Telegram id) for launchers and scripts (BUG-043)."""
+    target, payload = _runtime().write_config(path, home=home, openclaw=openclaw_config)
+    return target, hashlib.sha256(target.read_bytes()).hexdigest(), payload
 
 
 def write_config():
@@ -447,6 +462,7 @@ def main():
     python, command = install(wheel)
     bridge_hash = stage_bridge()
     bridge = install_bridge() if args.install_bridge else None
+    runtime_config_path, runtime_config_hash, _ = write_runtime_config()
     config_path, config_hash = write_config()
     activation = None
     if not args.no_restart:
@@ -462,6 +478,7 @@ def main():
     result = {"version": __version__, "runtime": str(RUNTIME), "app": str(APP), "launch_agent": str(AGENT_PLIST),
               "wheel": wheel.name, "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
               "config_file": config_path.name, "config_sha256": config_hash, "config_activation": activation,
+              "runtime_config_file": runtime_config_path.name, "runtime_config_sha256": runtime_config_hash,
               "client_sha256": hashlib.sha256(WORKSPACE_CLIENT.read_bytes()).hexdigest(),
               "bridge_sha256": bridge_hash,
               "bridge_install": bridge, "failed_queue_import": imported,

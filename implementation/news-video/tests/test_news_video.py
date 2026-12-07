@@ -476,7 +476,7 @@ class NewsVideoRenderTests(unittest.TestCase):
         original_runs_root = news_video.RUNS_ROOT
         original_staging = news_video.OPENCLAW_MEDIA_STAGING
         try:
-            with tempfile.TemporaryDirectory() as temp:
+            with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"BUTLER_OWNER_TELEGRAM_ID": "900001"}):
                 root = Path(temp)
                 news_video.RUNS_ROOT = root / "runs"
                 news_video.OPENCLAW_MEDIA_STAGING = root / "media-staging"

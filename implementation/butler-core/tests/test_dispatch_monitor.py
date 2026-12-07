@@ -35,8 +35,12 @@ class MonitorHarness(unittest.TestCase):
         self.root = short_dir()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         # The dispatcher writes wake failures to ~/.openclaw/wrappers/locks/notify-failures.log: never the owner's.
+        # Provide a synthetic runtime.json inside the private HOME so wake tests exercise shared config (BUG-043).
         self.private_home = short_dir()
         self.addCleanup(shutil.rmtree, self.private_home, ignore_errors=True)
+        runtime_dir = self.private_home / ".local/share/butler-core"
+        runtime_dir.mkdir(parents=True)
+        (runtime_dir / "runtime.json").write_text(json.dumps({"schema": 1, "owner_telegram_id": "900001"}))
         self.ws = fake_workspace(self.root, dispatcher=REPOSITORY_COPY)
         source = (self.ws / "lib/dispatch.py").read_text()
         # Seconds instead of minutes, so the tests wait for the real mechanism and not for a clock.
@@ -386,6 +390,13 @@ class WakeObservabilityTest(MonitorHarness):
         self.backend(f"echo '{RESULT % ('success', 'false', '1.0')}'\n")
         self.run_with_home()
         self.assertIn("status notice not sent", self.failure_log())
+
+    def test_missing_owner_id_logs_failure_and_skips_wake(self):
+        (self.home / ".local/share/butler-core/runtime.json").unlink()
+        self.backend(f"echo '{RESULT % ('success', 'false', '1.0')}'\n")
+        self.run_with_home()
+        self.assertIn("owner Telegram id not configured", self.failure_log())
+        self.assertEqual(self.wakes(), "")
 
 
 HOME = str(Path.home())

@@ -163,9 +163,9 @@ class Telegram:
 
     def send_image(self, path, caption, token=None):
         from pathlib import Path
-        from .owner_request import OWNER
+        from .owner_request import owner_id
         image = Path(path)
-        if str(self.target).removeprefix("telegram:") != OWNER or self.account != "butler":
+        if str(self.target).removeprefix("telegram:") != owner_id() or self.account != "butler":
             raise ValueError("only owner private image delivery allowed")
         if not image.is_absolute() or not image.is_file() or image.is_symlink() or image.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp", ".tiff", ".tif", ".bmp"}:
             raise ValueError("local image required")

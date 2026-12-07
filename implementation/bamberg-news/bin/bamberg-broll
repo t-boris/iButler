@@ -9,7 +9,7 @@ from pathlib import Path
 
 LOCAL_ROOT = Path(__file__).resolve().parents[1]
 NEWS_VIDEO_ROOT = LOCAL_ROOT.parent / "news-video"
-LIVE_BUTLER = Path("/Users/boris/.openclaw/workspace-butler")
+LIVE_BUTLER = Path.home() / ".openclaw" / "workspace-butler"
 if (LOCAL_ROOT / "lib" / "bamberg_broll.py").is_file() and (LOCAL_ROOT / "lib" / "bamberg_news.py").is_file():
     for root in reversed((LOCAL_ROOT, NEWS_VIDEO_ROOT)):
         if (root / "lib").is_dir():

@@ -64,6 +64,28 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(list(dist.iterdir()), [monitor, session])
             self.assertEqual(monitor.read_text(), "function createWebOnMessageHandler(params) { /* changed */ }")
 
+    def test_resolve_node_executable_prefers_env_then_runtime_json_then_nvm(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            nvm_old = home / ".nvm/versions/node/v22.9.0/bin"
+            nvm_new = home / ".nvm/versions/node/v22.25.1/bin"
+            cfg_bin = home / "custom-node/bin"
+            env_bin = home / "env-node/bin"
+            for d in (nvm_old, nvm_new, cfg_bin, env_bin):
+                d.mkdir(parents=True)
+                exe = d / "node"
+                exe.write_text("#!/bin/sh\nexit 0\n")
+                exe.chmod(0o755)
+            runtime_json = home / ".local/share/butler-core/runtime.json"
+            runtime_json.parent.mkdir(parents=True)
+            with patch.dict("os.environ", {}, clear=True), patch.object(Path, "home", return_value=home):
+                self.assertEqual(installer.resolve_node_executable(), str(nvm_new / "node"))
+                runtime_json.write_text(json.dumps({"schema": 1, "node_bin": str(cfg_bin)}))
+                self.assertEqual(installer.resolve_node_executable(), str(cfg_bin / "node"))
+            with patch.dict("os.environ", {"BUTLER_NODE_BIN": str(env_bin / "node")}, clear=True), \
+                 patch.object(Path, "home", return_value=home):
+                self.assertEqual(installer.resolve_node_executable(), str(env_bin / "node"))
+
 
 if __name__ == "__main__":
     unittest.main()

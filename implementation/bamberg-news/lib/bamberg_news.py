@@ -27,11 +27,11 @@ ALLOWED_COVERAGE_STATUSES = {"covered", "no_verified_update"}
 FACTUAL_KINDS = {"story", "finding"}
 ALLOWED_EVIDENCE_METHODS = {"primary", "multi-source"}
 
-DEFAULT_WORKSPACE = Path("/Users/boris/.openclaw/workspace-bamberg-news")
+DEFAULT_WORKSPACE = Path.home() / ".openclaw" / "workspace-bamberg-news"
 DEFAULT_RUNS_ROOT = DEFAULT_WORKSPACE / "runs" / "news-video"
 DEFAULT_MOTION_CACHE = DEFAULT_WORKSPACE / "assets" / "motion-cache"
 DEFAULT_YOUTUBE_CREDENTIALS = DEFAULT_WORKSPACE / "credentials" / "youtube"
-DEFAULT_YOUTUBE_CLI = Path("/Users/boris/.openclaw/workspace-butler/bin/butler-youtube")
+DEFAULT_YOUTUBE_CLI = Path.home() / ".openclaw" / "workspace-butler" / "bin" / "butler-youtube"
 DEFAULT_DESTINATION_FILE = DEFAULT_WORKSPACE / "state" / "youtube-destination.json"
 
 

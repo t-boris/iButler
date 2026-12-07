@@ -5,7 +5,10 @@ Validate every target before writes. An unfamiliar extension layout is an error;
 the caller must leave WhatsApp disabled until reviewed. No gateway restart here.
 """
 import argparse
+import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +17,59 @@ import sys
 HERE = Path(__file__).resolve().parent
 MARKER = "/* butler-ingest-only: 2026-10-14 */"
 IMPORT = 'import { bufferWhatsAppInboxMessage, guardIngestOnlySocket } from "./butler-ingest-only.mjs";\n'
+_NVM_V22_RE = re.compile(r"^v22\.(\d+)(?:\.(\d+))?$")
+
+
+def resolve_node_executable() -> str:
+    """Resolve the Node executable via BUTLER_NODE_BIN, runtime.json, NVM v22.*, or PATH (BUG-043)."""
+    def _normalize(raw):
+        if not raw or not isinstance(raw, str) or not raw.strip():
+            return None
+        path = Path(raw.strip()).expanduser()
+        return path if (path.name == "node" or path.is_file()) else (path / "node")
+
+    override = _normalize(os.environ.get("BUTLER_NODE_BIN"))
+    if override is not None:
+        return str(override)
+
+    cfg_override = os.environ.get("BUTLER_RUNTIME_CONFIG", "").strip()
+    cfg_path = Path(cfg_override).expanduser() if cfg_override else (Path.home() / ".local/share/butler-core/runtime.json")
+    try:
+        if not cfg_path.is_symlink() and cfg_path.is_file() and cfg_path.stat().st_size <= 65536:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("schema") in (None, 1):
+                configured = _normalize(data.get("node_bin"))
+                if configured is not None:
+                    return str(configured)
+    except (OSError, ValueError):
+        pass
+
+    home = Path.home()
+    nvm_root = home / ".nvm/versions/node"
+    try:
+        entries = list(nvm_root.iterdir())
+    except OSError:
+        entries = []
+    v22 = []
+    for entry in entries:
+        match = _NVM_V22_RE.fullmatch(entry.name)
+        candidate = entry / "bin/node"
+        if match and candidate.is_file() and os.access(candidate, os.X_OK):
+            v22.append(((int(match.group(1)), int(match.group(2) or 0)), candidate))
+    if v22:
+        v22.sort(key=lambda item: item[0], reverse=True)
+        return str(v22[0][1])
+
+    for candidate in (home / ".openclaw/tools/node/bin/node", home / ".nvm/current/bin/node"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    located = shutil.which("node")
+    if located:
+        return located
+    for candidate in (Path("/opt/homebrew/bin/node"), Path("/usr/local/bin/node")):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    raise ValueError("Node executable not found; set BUTLER_NODE_BIN or publish runtime.json")
 
 
 def replace_once(text, old, new):
@@ -69,8 +125,9 @@ def main():
                 raise ValueError("WhatsApp inbox helper is missing or outdated")
         print("WhatsApp ingest-only patch verified")
         return
+    node = resolve_node_executable()
     for text in patches.values():
-        subprocess.run(["/Users/boris/.nvm/versions/node/v22.22.3/bin/node", "--input-type=module", "--check"],
+        subprocess.run([node, "--input-type=module", "--check"],
                        input=text, text=True, check=True)
     for source, dest in [(HERE / "lib/ingest-only.mjs", args.dist / "butler-ingest-only.mjs"),
                          (HERE / "lib/write-inbox.py", args.dist / "write-inbox.py")]:

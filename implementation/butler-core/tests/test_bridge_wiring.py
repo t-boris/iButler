@@ -5,15 +5,16 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from butler_core import runtime
 from butler_core.server import Server
 from support import OWNER, CoreCase
 from test_runtime import short_dir
 
-NODE = Path.home() / ".nvm/versions/node/v22.22.3/bin/node"
+NODE = runtime.node_executable()
 DRIVER = Path(__file__).resolve().parents[1] / "bridge/test/e2e-driver.mjs"
 
 
-@unittest.skipUnless(NODE.exists(), "node 22 not installed")
+@unittest.skipUnless(NODE is not None and NODE.exists(), "node not installed")
 class BridgeWiringTest(CoreCase):
     def make_core(self, **kwargs):
         from butler_core.service import Core

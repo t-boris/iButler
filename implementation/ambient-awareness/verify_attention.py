@@ -11,6 +11,9 @@ import argparse
 from pathlib import Path
 
 AMBIENT = Path(__file__).resolve().parent
+if str(AMBIENT) not in sys.path:
+    sys.path.insert(0, str(AMBIENT))
+from butler_ambient import runtime_config
 PROJECT = AMBIENT.parents[1]
 CORE = AMBIENT.parent / "butler-core"
 OUT = AMBIENT / "evidence/attention-implementation"
@@ -44,7 +47,7 @@ def main():
     report = {"started": dt.datetime.now(dt.timezone.utc).isoformat(), "git": subprocess.run(["git", "rev-parse", "HEAD"], cwd=PROJECT, capture_output=True, text=True, check=True).stdout.strip(),
               "versions": {"ambient": version(AMBIENT, "butler_ambient"), "core": version(CORE, "butler_core")},
               "source_sha256": baseline, "jobs": [], "passed": False}
-    node = Path.home() / ".nvm/versions/node/v22.22.3/bin/node"
+    node = runtime_config.node_executable() or Path("node")
     if args.build_only:
         jobs = [("ambient-build", ["make", "build", "PYTHON=/opt/miniconda3/bin/python"], AMBIENT),
                 ("core-build", ["make", "build", "PYTHON=/opt/miniconda3/bin/python"], CORE)]

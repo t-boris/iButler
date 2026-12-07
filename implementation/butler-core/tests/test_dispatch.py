@@ -43,20 +43,47 @@ def substitute(text, old, new):
     return text.replace(old, new)
 
 
+def substitute_any(text, olds, new):
+    matches = [old for old in olds if old in text]
+    if len(matches) != 1 or text.count(matches[0]) != 1:
+        raise AssertionError(f"dispatcher changed shape near {olds!r}; update the harness")
+    return text.replace(matches[0], new)
+
+
 def fake_workspace(root, dispatcher=None):
     """``dispatcher``: a dispatch.py to run instead of the installed one (BUG-018 tests the repository copy)."""
     ws = (root / "ws").resolve()
     (ws / "lib").mkdir(parents=True)
     (ws / "projects/demo").mkdir(parents=True)
     source = (dispatcher or INSTALLED / "lib/dispatch.py").read_text()
-    source = substitute(source, 'WORKSPACE  = Path("/Users/boris/.openclaw/workspace-butler")', f'WORKSPACE  = Path("{ws}")')
-    source = substitute(source, 'CLAUDE_BIN = "/Users/boris/.local/bin/claude"', f'CLAUDE_BIN = "{ws}/fake-backend"')
+    source = substitute_any(
+        source,
+        (
+            'WORKSPACE  = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE  = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE  = Path("{ws}")',
+    )
+    source = substitute_any(
+        source,
+        (
+            'CLAUDE_BIN = str(Path.home() / ".local" / "bin" / "claude")',
+            'CLAUDE_BIN = "/Users/boris/.local/bin/claude"',
+        ),
+        f'CLAUDE_BIN = "{ws}/fake-backend"',
+    )
     source = substitute(source, 'OPENCLAW_BIN = "/opt/homebrew/bin/openclaw"', 'OPENCLAW_BIN = "/usr/bin/true"')
     source = substitute(source, "CODEX_BIN_CANDIDATES = [\n", f'CODEX_BIN_CANDIDATES = [\n    "{ws}/fake-backend",\n')
     source = substitute(source, "ALLOWED_PROJECT_ROOTS = [\n", f'ALLOWED_PROJECT_ROOTS = [\n    "{ws}/projects",\n')
     (ws / "lib/dispatch.py").write_text(source)
-    cost = substitute((INSTALLED / "lib/cost.py").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                      f'WORKSPACE = Path("{ws}")')
+    cost = substitute_any(
+        (INSTALLED / "lib/cost.py").read_text(),
+        (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE = Path("{ws}")',
+    )
     (ws / "lib/cost.py").write_text(cost)
     (ws / "lib/__init__.py").write_text("")
     shutil.copy(CLIENT, ws / "lib/butler_core_client.py")

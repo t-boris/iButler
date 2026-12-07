@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")
+WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
 LESSONS_FILE = WORKSPACE / "LESSONS.md"
 PRIORITY_FILE = WORKSPACE / "state" / "lessons-priority.json"
 
@@ -216,7 +216,8 @@ def auto_confirm_from_sessions(*, within_hours: int = 24) -> dict:
     # A keyword match proves neither application nor compliance (REQ-061).
     return {"checked": 0, "confirmed": {}, "reason": "application receipts required"}
     import glob
-    sessions_dir = Path("/Users/boris/.claude/projects/-Users-boris--openclaw-workspace-butler")
+    slug = str(WORKSPACE).replace("/", "-").replace(".", "-")
+    sessions_dir = Path.home() / ".claude" / "projects" / slug
     if not sessions_dir.exists():
         return {"checked": 0, "confirmed": {}}
 
