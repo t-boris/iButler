@@ -157,6 +157,28 @@ class DispatchAdapterTest(DispatchCase):
         meta = json.loads((self.ws / "state/dispatches/20261024-100000-abc123/meta.json").read_text())
         self.assertEqual((meta["chain_depth"], meta["task_kind"]), (1, "review"))
 
+    def test_access_denial_evidence_reaches_the_operation_result(self):
+        """BUG-041: the exit status stays the worker's; the denial count and masked paths are on the operation."""
+        key = "20261024-100001-abc124"
+        path = self.ws / "state/dispatches" / key
+        path.mkdir(parents=True)
+        (path / "meta.json").write_text(json.dumps({"dispatch_id": key, "started_at_ts": int(time.time())}))
+        (path / "result.json").write_text(json.dumps({"exit_code": 0, "duration_sec": 3, "estimated_cost_usd": 0.1,
+                                                      "denials": {"count": 2, "paths": ["~/Documents/KnowledgeDB/a.md"]}}))
+        status, summary = self.dispatcher.track({"params": {"dispatch_id": key}})
+        self.assertEqual(status, "succeeded")
+        self.assertEqual(summary["denials"], {"count": 2, "paths": ["~/Documents/KnowledgeDB/a.md"]})
+
+    def test_malformed_denial_evidence_is_dropped_not_trusted(self):
+        key = "20261024-100002-abc125"
+        path = self.ws / "state/dispatches" / key
+        path.mkdir(parents=True)
+        (path / "meta.json").write_text(json.dumps({"dispatch_id": key, "started_at_ts": int(time.time())}))
+        (path / "result.json").write_text(json.dumps({"exit_code": 0, "denials": {"count": "many", "paths": "x"}}))
+        status, summary = self.dispatcher.track({"params": {"dispatch_id": key}})
+        self.assertEqual(status, "succeeded")
+        self.assertNotIn("denials", summary)
+
     def test_lost_response_reconciles_to_the_existing_job_without_a_second_worker(self):
         self.sleep(5)
         op = self.submit()

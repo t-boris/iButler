@@ -4,6 +4,11 @@ Eight of eighteen video dispatches since 2026-11-02 were recorded as failed ("wo
 written a successful final result minutes after the start; the CLI then kept running (a background task of its own) until the
 monitor's one-hour timeout killed it. The monitor now ends a worker that wrote its final ``result`` and stayed silent, and takes
 the outcome from that result. Runs the repository copy of the dispatcher (news-video/live-patches/lib/dispatch.py).
+
+BUG-041: 67 dispatches since 2026-11-10 ended ``done`` with a ``PermissionError ... Operation not permitted`` in the worker's
+stderr and nobody could tell what had been refused. The worker's own status and exit code stay as it reported them (a denial
+can be a probe the worker recovered from), but the monitor now records the denial evidence and puts it in the owner's status
+line and in the butler's wake, which is told to verify the effect before reporting success.
 """
 import json
 import os
@@ -33,7 +38,24 @@ class MonitorTest(unittest.TestCase):
         source = substitute(source, "RESULT_IDLE_GRACE = 300", "RESULT_IDLE_GRACE = 2")
         source = substitute(source, "MONITOR_POLL = 5", "MONITOR_POLL = 0.2")
         source = substitute(source, "TERMINATE_GRACE = 15", "TERMINATE_GRACE = 1.5")
+        # Record what the owner and the butler would be told (the fake workspace's notifier and gateway CLI do nothing).
+        (self.ws / "bin").mkdir(exist_ok=True)
+        notify = self.ws / "bin/butler-notify"
+        notify.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{self.ws}/notes.log'\n")
+        notify.chmod(0o755)
+        agent = self.ws / "fake-openclaw"
+        agent.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{self.ws}/wakes.log'\n")
+        agent.chmod(0o755)
+        source = substitute(source, 'OPENCLAW_BIN = "/usr/bin/true"', f'OPENCLAW_BIN = "{self.ws}/fake-openclaw"')
         (self.ws / "lib/dispatch.py").write_text(source)
+
+    def notes(self):
+        path = self.ws / "notes.log"
+        return path.read_text() if path.exists() else ""
+
+    def wakes(self):
+        path = self.ws / "wakes.log"
+        return path.read_text() if path.exists() else ""
 
     def backend(self, script):
         path = self.ws / "fake-backend"
@@ -107,6 +129,91 @@ class MonitorTest(unittest.TestCase):
         result, meta, stderr, *_ = self.run_monitor()
         self.assertEqual((result["exit_code"], meta["status"]), (3, "failed"))
         self.assertNotIn("final result", stderr)
+
+
+HOME = str(Path.home())
+VAULT_RULE = f"{HOME}/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md"
+VAULT_NOTE = f"{HOME}/Documents/KnowledgeDB/Research/note-1234567890.md"
+
+
+def refused(path):
+    return f"PermissionError: [Errno 1] Operation not permitted: '{path}'"
+
+
+@unittest.skipUnless(REPOSITORY_COPY.is_file() and PYTHON.exists() and (INSTALLED / "lib/cost.py").is_file(),
+                     "Butler workspace not installed")
+class AccessDenialTest(MonitorTest):
+    """BUG-041: access denials are evidence on the run, in the owner's status line and in the butler's wake."""
+
+    def succeed_after(self, *stderr_lines, code=0):
+        echo = "".join(f"echo \"{line}\" >&2\n" for line in stderr_lines)
+        self.backend(echo + f"echo '{RESULT % ('success', 'false', '1.0')}'\nexit {code}\n")
+
+    def test_a_done_run_keeps_its_status_and_records_how_often_and_where_access_was_denied(self):
+        self.succeed_after(refused(VAULT_RULE), refused(VAULT_RULE), refused(VAULT_NOTE))
+        result, meta, *_ = self.run_monitor()
+        self.assertEqual((result["exit_code"], meta["status"]), (0, "done"))          # the worker's own outcome stays
+        self.assertEqual(result["denials"]["count"], 3)
+        self.assertEqual(result["denials"]["paths"], ["~/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md",
+                                                      "~/Documents/KnowledgeDB/Research/note-####890.md"])
+        self.assertEqual(meta["denials"], result["denials"])
+
+    def test_only_masked_details_are_stored(self):
+        self.succeed_after(refused(VAULT_RULE))
+        result, meta, *_ = self.run_monitor()
+        self.assertNotIn(HOME, json.dumps(result))
+        self.assertNotIn(HOME, json.dumps(meta))
+
+    def test_at_most_five_paths_are_kept_but_every_denial_is_counted(self):
+        self.succeed_after(*[refused(f"{HOME}/Documents/KnowledgeDB/n{i}.md") for i in range(8)])
+        result, *_ = self.run_monitor()
+        self.assertEqual(result["denials"]["count"], 8)
+        self.assertEqual(len(result["denials"]["paths"]), 5)
+
+    def test_the_owner_status_line_says_so(self):
+        self.succeed_after(refused(VAULT_RULE), refused(VAULT_NOTE))
+        self.run_monitor()
+        final = self.notes().strip().splitlines()[-1]
+        self.assertIn("✅", final)
+        self.assertIn("2 access denials", final)
+        self.assertIn("~/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md", final)
+        self.assertNotIn(HOME, self.notes())
+
+    def test_the_butler_is_told_to_verify_the_effect_before_reporting_success(self):
+        self.succeed_after(refused(VAULT_RULE))
+        self.run_monitor()
+        wake = self.wakes()
+        self.assertIn("denied 1 time", wake)
+        self.assertIn("~/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md", wake)
+        self.assertIn("verify", wake)
+        self.assertIn("before you report success", wake)
+        self.assertNotIn(HOME, wake)
+
+    def test_a_denial_the_worker_recovered_from_is_still_reported_not_hidden_and_not_turned_into_a_failure(self):
+        # An optional probe (a chmod on a rule file) refused, the job then finished: indistinguishable from a lost write
+        # by stderr alone, so the run stays done and the verification is handed to the butler.
+        self.succeed_after(f"chmod: {VAULT_RULE}: Operation not permitted", "continuing with the core operation")
+        result, meta, *_ = self.run_monitor()
+        self.assertEqual((result["exit_code"], meta["status"], result["denials"]["count"]), (0, "done", 1))
+
+    def test_a_failed_run_keeps_the_evidence_too(self):
+        self.succeed_after(refused(VAULT_RULE), code=3)
+        result, meta, *_ = self.run_monitor()
+        self.assertEqual((result["exit_code"], meta["status"], result["denials"]["count"]), (3, "failed", 1))
+
+    def test_a_clean_run_gets_no_denial_field_and_no_warning(self):
+        self.succeed_after("a harmless warning")
+        result, meta, *_ = self.run_monitor()
+        self.assertNotIn("denials", result)
+        self.assertNotIn("denials", meta)
+        self.assertNotIn("denial", self.notes())
+        self.assertNotIn("denied", self.wakes())
+
+    def test_source_code_echoed_by_the_worker_is_not_a_denial(self):
+        self.succeed_after("except (ProcessLookupError, PermissionError):", "raise PermissionError(path)",
+                           "Permission denied is only a phrase here")
+        result, *_ = self.run_monitor()
+        self.assertNotIn("denials", result)
 
 
 if __name__ == "__main__":

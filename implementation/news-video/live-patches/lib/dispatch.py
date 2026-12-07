@@ -609,6 +609,15 @@ def _wake_butler(dispatch_id: str, meta: dict, exit_code: int, chain_depth: int)
         "HARD LIMITS (unchanged): deploy / push / delete / secrets / $0.10+ direct API "
         'spend still require Boris\'s explicit "да".',
     ]
+    denials = meta.get("denials")
+    if denials:
+        lines.append(
+            f"⚠ Access was denied {denials['count']} time(s) during this run"
+            + (f" ({', '.join(denials['paths'])})" if denials["paths"] else "")
+            + f". The status {status_word} is the worker's own and does not prove the requested effect happened "
+            "(a denied write is lost, a denied probe is harmless): verify the effect itself (note written, file changed, "
+            "queue emptied) before you report success to Boris."
+        )
     if at_cap:
         lines.append(
             f"⛔ CHAIN CAP REACHED ({CHAIN_DEPTH_CAP}): do NOT dispatch further. "
@@ -710,6 +719,66 @@ def _final_result(log: Path) -> Optional[dict]:
     except ValueError:
         return None
     return record if isinstance(record, dict) and record.get("type") == "result" else None
+
+
+# BUG-041: 67 dispatches since 2026-11-10 ended `done` with "PermissionError: [Errno 1] Operation not permitted" in the
+# worker's stderr, and nothing recorded what had been refused. The worker's own exit status stays what it reported (the denial
+# may be a probe it recovered from, e.g. a chmod on a rule file), so the evidence is recorded beside it and shown to the owner
+# and to the butler, who is told to verify the effect. Only the shapes that name a refused operation count: source code the
+# worker echoed ("except (..., PermissionError):") and the phrase alone do not.
+DENIAL_PATH_LIMIT = 5
+DENIAL_STATUS_PATHS = 2
+DENIAL_SHAPES = (
+    re.compile(r"PermissionError: \[Errno \d+\] [^:]+: '(?P<path>[^']+)'"),
+    re.compile(r"PermissionError: \[Errno \d+\]"),
+    re.compile(r"(?P<path>(?:/|~)[^\s'\":]+)'?: (?:Operation not permitted|Permission denied)\s*$"),
+)
+
+
+def _mask_path(raw: str) -> str:
+    """A path safe to show in a status line: the home folder is `~`, long digit runs are hidden, the length is bounded."""
+    path = raw.replace(str(Path.home()), "~")
+    path = re.sub(r"/Users/[^/\s]+", "~", path)
+    path = re.sub(r"(?<!\d)\d{7,}(?!\d)", lambda m: "####" + m.group(0)[-3:], path)
+    return path[:120]
+
+
+def _denial_of(line: str) -> Optional[str]:
+    """None when ``line`` is not a refused operation; otherwise the masked path it names ("" when it names none)."""
+    if "PermissionError" not in line and "not permitted" not in line and "Permission denied" not in line:
+        return None
+    for shape in DENIAL_SHAPES:
+        found = shape.search(line)
+        if found:
+            return _mask_path(found.groupdict().get("path") or "")
+    return None
+
+
+def _scan_denials(log: Path) -> Optional[dict]:
+    """``{"count": n, "paths": [up to five distinct masked paths]}`` for the refused operations in ``log``, else None."""
+    count, paths = 0, []
+    try:
+        with open(log, errors="replace") as f:
+            for line in f:
+                found = _denial_of(line)
+                if found is None:
+                    continue
+                count += 1
+                if found and found not in paths and len(paths) < DENIAL_PATH_LIMIT:
+                    paths.append(found)
+    except OSError:
+        return None
+    return {"count": count, "paths": paths} if count else None
+
+
+def _denial_note(denials: Optional[dict], *, limit: int = DENIAL_STATUS_PATHS) -> str:
+    """Owner-facing fragment: ``⚠ 2 access denials (~/a.md, ~/b.md, …)``; empty when nothing was refused."""
+    if not denials:
+        return ""
+    count = denials["count"]
+    shown = denials["paths"][:limit]
+    where = f" ({', '.join(shown)}{', …' if len(denials['paths']) > limit else ''})" if shown else ""
+    return f"⚠ {count} access denial{'' if count == 1 else 's'}{where}"
 
 
 def _end_worker(proc: subprocess.Popen, *, politely: bool) -> None:
@@ -829,6 +898,10 @@ def _monitor(dispatch_id: str) -> int:
         "input_tokens": usage.get("input_tokens", 0),
         "output_tokens": usage.get("output_tokens", 0),
     }
+    denials = _scan_denials(d / "stderr.log")        # BUG-041: evidence beside the worker's own status, never instead of it
+    if denials:
+        result["denials"] = denials
+        meta["denials"] = denials
     (d / "result.json").write_text(json.dumps(result, indent=2))
 
     meta["status"] = "done" if exit_code == 0 else "failed"
@@ -838,7 +911,8 @@ def _monitor(dispatch_id: str) -> int:
     # Final notification with summary (factual line to Boris — always silent)
     icon = "✅" if exit_code == 0 else "❌"
     cost_str = f" ~${est.estimated_usd:.2f}" if est.estimated_usd else ""
-    say(f"{icon} {meta['task_kind']} ({dispatch_id[-6:]}) done in {duration:.0f}s{cost_str}")
+    denial_str = f" — {_denial_note(denials)}" if denials else ""
+    say(f"{icon} {meta['task_kind']} ({dispatch_id[-6:]}) done in {duration:.0f}s{cost_str}{denial_str}")
 
     # Wake the butler agent so it reacts / continues the goal autonomously.
     # Best-effort, bounded by CHAIN_DEPTH_CAP. Never affects the worker's exit.
