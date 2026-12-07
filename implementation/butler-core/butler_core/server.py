@@ -101,7 +101,7 @@ def peer_identity(connection):
 # classification is remembered for the life of the process incarnation (bounded by this time as well). The other classes
 # depend on the caller's terminal and ancestors and belong to short-lived processes: they are looked up every time.
 REMEMBERED = ("gateway", "ambient")
-CLASS_TTL = 600.0
+CLASS_TTL = 3600.0
 CLASS_LIMIT = 64
 
 ALL = ("gateway", "ambient", "terminal", "local")

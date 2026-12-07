@@ -109,10 +109,14 @@ class CallerCacheTest(CoreCase):
     def test_an_entry_expires(self):
         lookup = Lookup("gateway")
         server, client = self.serve(lookup)
+        self.assertEqual(server.class_ttl, 3600.0)
         now = [1000.0]
         server.clock = lambda: now[0]
         client.call("ping")
-        now[0] += server.class_ttl - 1
+        now[0] += 1800.0                                          # still remembered past the old 10-minute window
+        client.call("ping")
+        self.assertEqual(lookup.calls, 1)
+        now[0] += server.class_ttl - 1801.0
         client.call("ping")
         self.assertEqual(lookup.calls, 1)
         now[0] += 2
