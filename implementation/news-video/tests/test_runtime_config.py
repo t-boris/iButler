@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import datetime as dt
+import importlib
 import json
 import os
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from lib import butler_broll, news_video
+from lib import news_video
 
 
 class NewsVideoRuntimeConfigTest(unittest.TestCase):
@@ -67,11 +70,20 @@ class NewsVideoRuntimeConfigTest(unittest.TestCase):
 
     def test_default_paths_are_under_current_home(self) -> None:
         self.assertEqual(news_video.DEFAULT_WORKSPACE, Path.home() / ".openclaw" / "workspace-butler")
+        self.assertEqual(news_video.OWNER_NOTIFY, Path.home() / ".openclaw" / "workspace-butler" / "bin" / "butler-notify")
         self.assertEqual(news_video.OPENCLAW_MEDIA_STAGING, Path.home() / ".openclaw" / "media" / "news-video")
         self.assertEqual(
             news_video.OPENAI_TTS_CLI,
             str(Path.home() / ".codex" / "skills" / "speech" / "scripts" / "text_to_speech.py"),
         )
+        try:
+            butler_broll = importlib.import_module("lib.butler_broll")
+        except ModuleNotFoundError as exc:
+            if exc.name != "requests":
+                raise
+            with mock.patch.dict(sys.modules, {"requests": types.ModuleType("requests")}):
+                butler_broll = importlib.import_module("lib.butler_broll")
+                self.addCleanup(sys.modules.pop, "lib.butler_broll", None)
         self.assertEqual(butler_broll.BROLL_DIR, Path.home() / ".openclaw" / "workspace-butler" / "assets" / "broll")
 
 
