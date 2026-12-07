@@ -30,11 +30,19 @@ def home_dir(env: Mapping[str, str] | None = None) -> Path:
 
 def config_path(*, home: Path | None = None, env: Mapping[str, str] | None = None) -> Path:
     source = os.environ if env is None else env
+    base = Path(home).expanduser() if home is not None else home_dir(env)
     override = source.get("BUTLER_RUNTIME_CONFIG", "").strip()
     if override:
+        if override.startswith("~/"):
+            return base / override[2:]
+        if override == "~":
+            return base
         return Path(override).expanduser()
-    base = Path(home).expanduser() if home is not None else home_dir(env)
     return base / ".local/share/butler-core/runtime.json"
+
+
+def _valid_schema(value: object) -> bool:
+    return value is None or (type(value) is int and value == SCHEMA)
 
 
 def load_config(path: Path | None = None, *, home: Path | None = None,
@@ -48,14 +56,13 @@ def load_config(path: Path | None = None, *, home: Path | None = None,
         return {}
     if not isinstance(data, dict):
         return {}
-    schema = data.get("schema")
-    if schema is not None and schema != SCHEMA:
+    if not _valid_schema(data.get("schema")):
         return {}
     return data
 
 
-def _normalize_node_bin(raw: str | Path | None, *, home: Path | None = None) -> Path | None:
-    if raw is None:
+def _normalize_node_bin(raw: object, *, home: Path | None = None) -> Path | None:
+    if not isinstance(raw, (str, Path)):
         return None
     text = str(raw).strip()
     if not text:
@@ -66,6 +73,8 @@ def _normalize_node_bin(raw: str | Path | None, *, home: Path | None = None) -> 
         path = home
     else:
         path = Path(text).expanduser()
+    if not path.is_absolute():
+        return None
     if path.name == "node" or path.is_file():
         return path.parent
     return path
@@ -85,7 +94,7 @@ def node_bin_dir(*, home: Path | None = None, config: Path | None = None,
         return override
 
     configured = _normalize_node_bin(load_config(config, home=base, env=source).get("node_bin"), home=base)
-    if configured is not None:
+    if configured is not None and _is_executable(configured / "node"):
         return configured
 
     root = base / ".nvm/versions/node"
@@ -154,13 +163,12 @@ def owner_telegram_id(*, home: Path | None = None, config: Path | None = None,
         return None
     if not isinstance(data, dict):
         return None
-    allow = (
-        data.get("channels", {})
-        .get("telegram", {})
-        .get("accounts", {})
-        .get("butler", {})
-        .get("allowFrom", [])
-    )
+    node: object = data
+    for key in ("channels", "telegram", "accounts", "butler"):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(key)
+    allow = node.get("allowFrom") if isinstance(node, dict) else None
     if not isinstance(allow, list):
         return None
     ids = [parsed for item in allow if (parsed := _parse_telegram_id(item)) is not None]

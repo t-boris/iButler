@@ -78,9 +78,27 @@ class AmbientRuntimeConfigTest(unittest.TestCase):
         cfg.parent.mkdir(parents=True)
         alt = self.home / "custom-node/bin"
         alt.mkdir(parents=True)
+        # Stale/non-executable runtime.json node_bin falls back to NVM v22 instead of returning a dead path.
         cfg.write_text(json.dumps({"schema": 1, "node_bin": str(alt)}))
         self.assertEqual(runtime_config.node_executable(home=self.home, env={"HOME": str(self.home), "PATH": ""}),
-                         alt / "node")
+                         nvm_new / "node")
+        # Once alt/node is executable (and schema is integer 1, not bool True), runtime.json is selected.
+        alt_exe = alt / "node"
+        alt_exe.write_text("#!/bin/sh\nexit 0\n")
+        alt_exe.chmod(0o755)
+        cfg.write_text(json.dumps({"schema": True, "node_bin": str(alt)}))
+        self.assertEqual(runtime_config.node_executable(home=self.home, env={"HOME": str(self.home), "PATH": ""}),
+                         nvm_new / "node")
+        cfg.write_text(json.dumps({"schema": 1, "node_bin": str(alt)}))
+        self.assertEqual(runtime_config.node_executable(home=self.home, env={"HOME": str(self.home), "PATH": ""}),
+                         alt_exe)
+
+    def test_openclaw_json_null_nested_fields_fail_closed(self) -> None:
+        oc = self.home / ".openclaw/openclaw.json"
+        oc.parent.mkdir(parents=True)
+        for payload in ({"channels": None}, {"channels": {"telegram": {"accounts": None}}}, []):
+            oc.write_text(json.dumps(payload))
+            self.assertIsNone(runtime_config.owner_telegram_id(home=self.home, env={"HOME": str(self.home)}))
 
 
 if __name__ == "__main__":

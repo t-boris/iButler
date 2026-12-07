@@ -42,6 +42,18 @@ class NewsVideoRuntimeConfigTest(unittest.TestCase):
              mock.patch.object(Path, "home", return_value=self.home):
             self.assertEqual(news_video._default_owner_telegram_id(), "666333")
 
+    def test_schema_true_and_null_openclaw_fields_fail_closed(self) -> None:
+        cfg = self.home / ".local/share/butler-core/runtime.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"schema": True, "owner_telegram_id": "555222"}))
+        oc = self.home / ".openclaw/openclaw.json"
+        oc.parent.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=True), \
+             mock.patch.object(Path, "home", return_value=self.home):
+            for payload in ([], {"channels": None}, {"channels": {"telegram": {"accounts": None}}}):
+                oc.write_text(json.dumps(payload))
+                self.assertIsNone(news_video._default_owner_telegram_id())
+
     def test_publish_run_fails_closed_when_no_target_is_configured(self) -> None:
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=True), \
              mock.patch.object(Path, "home", return_value=self.home):

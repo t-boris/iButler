@@ -26,6 +26,8 @@ def resolve_node_executable() -> str:
         if not raw or not isinstance(raw, str) or not raw.strip():
             return None
         path = Path(raw.strip()).expanduser()
+        if not path.is_absolute():
+            return None
         return path if (path.name == "node" or path.is_file()) else (path / "node")
 
     override = _normalize(os.environ.get("BUTLER_NODE_BIN"))
@@ -37,9 +39,10 @@ def resolve_node_executable() -> str:
     try:
         if not cfg_path.is_symlink() and cfg_path.is_file() and cfg_path.stat().st_size <= 65536:
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("schema") in (None, 1):
+            schema = data.get("schema") if isinstance(data, dict) else False
+            if isinstance(data, dict) and (schema is None or (type(schema) is int and schema == 1)):
                 configured = _normalize(data.get("node_bin"))
-                if configured is not None:
+                if configured is not None and configured.is_file() and os.access(configured, os.X_OK):
                     return str(configured)
     except (OSError, ValueError):
         pass

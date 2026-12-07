@@ -4301,7 +4301,8 @@ def _default_owner_telegram_id() -> str | None:
     try:
         if not cfg_path.is_symlink() and cfg_path.is_file() and cfg_path.stat().st_size <= 65536:
             data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("schema") in (None, 1):
+            schema = data.get("schema") if isinstance(data, dict) else False
+            if isinstance(data, dict) and (schema is None or (type(schema) is int and schema == 1)):
                 found = _parse(data.get("owner_telegram_id"))
                 if found:
                     return found
@@ -4310,8 +4311,12 @@ def _default_owner_telegram_id() -> str | None:
     oc_path = Path.home() / ".openclaw/openclaw.json"
     try:
         if not oc_path.is_symlink() and oc_path.is_file() and oc_path.stat().st_size <= 2 * 1024 * 1024:
-            data = json.loads(oc_path.read_text(encoding="utf-8"))
-            allow = data.get("channels", {}).get("telegram", {}).get("accounts", {}).get("butler", {}).get("allowFrom", [])
+            node: object = json.loads(oc_path.read_text(encoding="utf-8"))
+            for key in ("channels", "telegram", "accounts", "butler"):
+                if not isinstance(node, dict):
+                    return None
+                node = node.get(key)
+            allow = node.get("allowFrom") if isinstance(node, dict) else None
             if isinstance(allow, list):
                 ids = [parsed for item in allow if (parsed := _parse(item))]
                 if len(ids) == 1:

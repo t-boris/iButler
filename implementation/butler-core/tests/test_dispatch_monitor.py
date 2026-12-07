@@ -398,6 +398,18 @@ class WakeObservabilityTest(MonitorHarness):
         self.assertIn("owner Telegram id not configured", self.failure_log())
         self.assertEqual(self.wakes(), "")
 
+    def test_schema_true_and_null_openclaw_json_fail_closed_without_crash(self):
+        (self.home / ".local/share/butler-core/runtime.json").write_text(
+            json.dumps({"schema": True, "owner_telegram_id": "900001", "node_bin": str(self.home / "dead/bin")})
+        )
+        oc = self.home / ".openclaw/openclaw.json"
+        oc.parent.mkdir(parents=True, exist_ok=True)
+        oc.write_text(json.dumps({"channels": None}))
+        self.backend(f"echo '{RESULT % ('success', 'false', '1.0')}'\n")
+        self.run_with_home()
+        self.assertIn("owner Telegram id not configured", self.failure_log())
+        self.assertEqual(self.wakes(), "")
+
 
 HOME = str(Path.home())
 VAULT_RULE = f"{HOME}/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md"

@@ -80,6 +80,11 @@ class PreflightTests(unittest.TestCase):
             runtime_json.parent.mkdir(parents=True)
             with patch.dict("os.environ", {}, clear=True), patch.object(Path, "home", return_value=home):
                 self.assertEqual(installer.resolve_node_executable(), str(nvm_new / "node"))
+                # Stale node_bin and boolean schema: true fall back to NVM.
+                runtime_json.write_text(json.dumps({"schema": 1, "node_bin": str(home / "deleted/bin")}))
+                self.assertEqual(installer.resolve_node_executable(), str(nvm_new / "node"))
+                runtime_json.write_text(json.dumps({"schema": True, "node_bin": str(cfg_bin)}))
+                self.assertEqual(installer.resolve_node_executable(), str(nvm_new / "node"))
                 runtime_json.write_text(json.dumps({"schema": 1, "node_bin": str(cfg_bin)}))
                 self.assertEqual(installer.resolve_node_executable(), str(cfg_bin / "node"))
             with patch.dict("os.environ", {"BUTLER_NODE_BIN": str(env_bin / "node")}, clear=True), \

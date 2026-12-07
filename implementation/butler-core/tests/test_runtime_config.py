@@ -113,11 +113,56 @@ class RuntimeConfigUnitTest(unittest.TestCase):
         cfg.write_text(json.dumps({"schema": 99, "node_bin": "/bad", "owner_telegram_id": "123456"}))
         self.assertEqual(runtime.load_config(cfg), {})
 
+        # Boolean schema: true must not match integer schema == 1.
+        cfg.write_text(json.dumps({"schema": True, "node_bin": "/bad", "owner_telegram_id": "123456"}))
+        self.assertEqual(runtime.load_config(cfg), {})
+
         real_file = self.home / "real.json"
         real_file.write_text(json.dumps({"schema": 1, "owner_telegram_id": "123456"}))
         link = self.home / "link.json"
         link.symlink_to(real_file)
         self.assertEqual(runtime.load_config(link), {})
+
+    def test_stale_relative_or_non_string_node_bin_falls_back_and_deploy_self_heals(self) -> None:
+        nvm_bin = self.home / ".nvm/versions/node/v22.30.0/bin"
+        _make_fake_node(nvm_bin)
+        cfg = self.home / ".local/share/butler-core/runtime.json"
+        cfg.parent.mkdir(parents=True)
+        env = {"HOME": str(self.home), "PATH": ""}
+
+        # Deleted, non-executable, relative, and non-string node_bin values all fall back to NVM.
+        non_exec_dir = self.home / "no-exec/bin"
+        non_exec_dir.mkdir(parents=True)
+        (non_exec_dir / "node").write_text("plain")
+        (non_exec_dir / "node").chmod(0o644)
+        for bad_value in (str(self.home / "deleted/bin"), str(non_exec_dir), "relative/bin", 123, True, []):
+            cfg.write_text(json.dumps({"schema": 1, "node_bin": bad_value, "owner_telegram_id": "654321"}))
+            self.assertEqual(runtime.node_bin_dir(home=self.home, env=env), nvm_bin, f"bad_value={bad_value!r}")
+
+        # deploy.write_runtime_config() replaces a stale node_bin with the live discovered NVM path.
+        cfg.write_text(json.dumps({"schema": 1, "node_bin": str(self.home / "deleted/bin"), "owner_telegram_id": "654321"}))
+        spec = importlib.util.spec_from_file_location("butler_core_deploy_heal", CORE_ROOT / "deploy.py")
+        deploy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(deploy)
+        with mock.patch.dict(os.environ, env, clear=True):
+            _, _, payload = deploy.write_runtime_config(cfg, home=self.home, openclaw_config=self.home / "missing.json")
+        self.assertEqual(payload, {"schema": 1, "node_bin": str(nvm_bin), "owner_telegram_id": "654321"})
+
+    def test_openclaw_json_null_or_non_dict_nested_fields_fail_closed(self) -> None:
+        oc_path = self.home / ".openclaw/openclaw.json"
+        oc_path.parent.mkdir(parents=True)
+        env = {"HOME": str(self.home)}
+        for payload in (
+            [],
+            {"channels": None},
+            {"channels": {"telegram": None}},
+            {"channels": {"telegram": []}},
+            {"channels": {"telegram": {"accounts": None}}},
+            {"channels": {"telegram": {"accounts": {"butler": None}}}},
+            {"channels": {"telegram": {"accounts": {"butler": {"allowFrom": None}}}}},
+        ):
+            oc_path.write_text(json.dumps(payload))
+            self.assertIsNone(runtime.owner_telegram_id(home=self.home, env=env), f"payload={payload!r}")
 
     def test_write_config_and_deploy_helper_are_atomic_and_mode_0600(self) -> None:
         nvm_bin = self.home / ".nvm/versions/node/v22.30.0/bin"
@@ -217,24 +262,43 @@ class SwiftLauncherCompatibilityTest(unittest.TestCase):
             self.assertTrue(res["PATH"].startswith(f"{nvm_new}:"), res["PATH"])
             self.assertIn(str(home / ".local/share/butler-core"), res["args"])
 
-            # 2. Corrupt runtime.json -> safely ignored, still falls back to NVM without crashing.
+            # 2. Corrupt JSON, boolean schema: true, and stale/non-executable node_bin all fall back to NVM.
             rt_cfg = home / ".local/share/butler-core/runtime.json"
             rt_cfg.parent.mkdir(parents=True, exist_ok=True)
             rt_cfg.write_text("{corrupt")
             res = self._run_core_launcher(home, {})
             self.assertTrue(res["PATH"].startswith(f"{nvm_new}:"), res["PATH"])
 
-            # 3. Valid runtime.json -> chosen over NVM.
             cfg_bin = home / "configured-node/bin"
             _make_fake_node(cfg_bin)
+            rt_cfg.write_text(json.dumps({"schema": True, "node_bin": str(cfg_bin)}))
+            res = self._run_core_launcher(home, {})
+            self.assertTrue(res["PATH"].startswith(f"{nvm_new}:"), res["PATH"])
+
+            rt_cfg.write_text(json.dumps({"schema": 1, "node_bin": str(home / "deleted-node/bin")}))
+            res = self._run_core_launcher(home, {})
+            self.assertTrue(res["PATH"].startswith(f"{nvm_new}:"), res["PATH"])
+
+            # 3. Valid runtime.json -> chosen over NVM.
             rt_cfg.write_text(json.dumps({"schema": 1, "node_bin": str(cfg_bin)}))
             res = self._run_core_launcher(home, {})
             self.assertTrue(res["PATH"].startswith(f"{cfg_bin}:"), res["PATH"])
 
-            # 4. BUTLER_RUNTIME_CONFIG + BUTLER_NODE_BIN override (binary path normalized to bin dir).
+            # 4. BUTLER_RUNTIME_CONFIG (trimmed + ~-expanded) overrides default runtime.json.
+            alt_bin = home / "alt-config-node/bin"
+            _make_fake_node(alt_bin)
+            alt_cfg = home / "alt-runtime.json"
+            alt_cfg.write_text(json.dumps({"schema": 1, "node_bin": str(alt_bin)}))
+            res = self._run_core_launcher(home, {"BUTLER_RUNTIME_CONFIG": "  ~/alt-runtime.json  "})
+            self.assertTrue(res["PATH"].startswith(f"{alt_bin}:"), res["PATH"])
+
+            # 5. BUTLER_NODE_BIN override (binary path normalized to bin dir) beats BUTLER_RUNTIME_CONFIG.
             override_bin = home / "env-override-node/bin"
             _make_fake_node(override_bin)
-            res = self._run_core_launcher(home, {"BUTLER_NODE_BIN": str(override_bin / "node")})
+            res = self._run_core_launcher(
+                home,
+                {"BUTLER_RUNTIME_CONFIG": "~/alt-runtime.json", "BUTLER_NODE_BIN": str(override_bin / "node")},
+            )
             self.assertTrue(res["PATH"].startswith(f"{override_bin}:"), res["PATH"])
 
     def test_ambient_swift_launcher_compiles_without_warnings(self) -> None:

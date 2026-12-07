@@ -56,6 +56,10 @@ _TELEGRAM_ID_RE = re.compile(r"-?[0-9]{5,20}")
 _NVM_V22_RE = re.compile(r"^v22\.(\d+)(?:\.(\d+))?$")
 
 
+def _valid_runtime_schema(value: object) -> bool:
+    return value is None or (type(value) is int and value == 1)
+
+
 def _load_runtime_config() -> dict:
     """Read shared ~/.local/share/butler-core/runtime.json (or BUTLER_RUNTIME_CONFIG) safely (BUG-043)."""
     override = os.environ.get("BUTLER_RUNTIME_CONFIG", "").strip()
@@ -66,18 +70,20 @@ def _load_runtime_config() -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(data, dict) or (data.get("schema") not in (None, 1)):
+    if not isinstance(data, dict) or not _valid_runtime_schema(data.get("schema")):
         return {}
     return data
 
 
-def _normalize_node_bin(raw: Optional[str]) -> str:
-    if not raw or not isinstance(raw, str):
+def _normalize_node_bin(raw: object) -> str:
+    if not isinstance(raw, str):
         return ""
     text = raw.strip()
     if not text:
         return ""
     path = Path(text).expanduser()
+    if not path.is_absolute():
+        return ""
     if path.name == "node" or path.is_file():
         return str(path.parent)
     return str(path)
@@ -89,7 +95,7 @@ def _resolve_node_bin() -> str:
     if override:
         return override
     configured = _normalize_node_bin(_load_runtime_config().get("node_bin"))
-    if configured:
+    if configured and (Path(configured) / "node").is_file() and os.access(Path(configured) / "node", os.X_OK):
         return configured
     home = Path.home()
     nvm_root = home / ".nvm/versions/node"
@@ -138,8 +144,12 @@ def _resolve_owner_telegram_id() -> str:
     try:
         if oc_path.is_symlink() or not oc_path.is_file() or oc_path.stat().st_size > 2 * 1024 * 1024:
             return ""
-        data = json.loads(oc_path.read_text(encoding="utf-8"))
-        allow = data.get("channels", {}).get("telegram", {}).get("accounts", {}).get("butler", {}).get("allowFrom", [])
+        node: object = json.loads(oc_path.read_text(encoding="utf-8"))
+        for key in ("channels", "telegram", "accounts", "butler"):
+            if not isinstance(node, dict):
+                return ""
+            node = node.get(key)
+        allow = node.get("allowFrom") if isinstance(node, dict) else None
         if isinstance(allow, list):
             ids = [parsed for item in allow if (parsed := _parse_telegram_id(item))]
             if len(ids) == 1:

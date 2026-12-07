@@ -16,7 +16,7 @@ let state = homeURL.appendingPathComponent(".local/share/butler-core")
 let runtime = Bundle.main.bundleURL.deletingLastPathComponent()
 var signalHandlers: [DispatchSourceSignal] = []
 
-func normalizeNodeBin(_ raw: String?, home: String) -> String? {
+func expandAbsolutePath(_ raw: String?, home: String) -> String? {
     guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
         return nil
     }
@@ -28,6 +28,13 @@ func normalizeNodeBin(_ raw: String?, home: String) -> String? {
     } else {
         expanded = value
     }
+    return expanded.hasPrefix("/") ? expanded : nil
+}
+
+func normalizeNodeBin(_ raw: String?, home: String) -> String? {
+    guard let expanded = expandAbsolutePath(raw, home: home) else {
+        return nil
+    }
     var url = URL(fileURLWithPath: expanded)
     var isDir: ObjCBool = false
     let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
@@ -35,6 +42,12 @@ func normalizeNodeBin(_ raw: String?, home: String) -> String? {
         url = url.deletingLastPathComponent()
     }
     return url.path
+}
+
+func isValidSchema(_ value: Any?) -> Bool {
+    guard let value = value else { return true }
+    guard let num = value as? NSNumber else { return false }
+    return CFGetTypeID(num) != CFBooleanGetTypeID() && num.intValue == 1 && Double(num.intValue) == num.doubleValue
 }
 
 func parseV22Version(_ name: String) -> (Int, Int)? {
@@ -52,21 +65,17 @@ func resolveNodeBin(home: String, env: [String: String]) -> String? {
     if let override = normalizeNodeBin(env["BUTLER_NODE_BIN"], home: home) {
         return override
     }
-    let configPath: String
-    if let custom = env["BUTLER_RUNTIME_CONFIG"], !custom.isEmpty {
-        configPath = custom
-    } else {
-        configPath = home + "/.local/share/butler-core/runtime.json"
-    }
+    let configPath = expandAbsolutePath(env["BUTLER_RUNTIME_CONFIG"], home: home)
+        ?? (home + "/.local/share/butler-core/runtime.json")
     if let attrs = try? fm.attributesOfItem(atPath: configPath),
        (attrs[.type] as? FileAttributeType) == .typeRegular,
        ((attrs[.size] as? NSNumber)?.intValue ?? Int.max) <= 65536,
        let data = try? Data(contentsOf: URL(fileURLWithPath: configPath)),
-       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-        let schemaOK = obj["schema"] == nil || (obj["schema"] as? Int) == 1
-        if schemaOK, let configured = normalizeNodeBin(obj["node_bin"] as? String, home: home) {
-            return configured
-        }
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       isValidSchema(obj["schema"]),
+       let configured = normalizeNodeBin(obj["node_bin"] as? String, home: home),
+       fm.isExecutableFile(atPath: "\(configured)/node") {
+        return configured
     }
     let nvmRoot = home + "/.nvm/versions/node"
     if let entries = try? fm.contentsOfDirectory(atPath: nvmRoot) {
