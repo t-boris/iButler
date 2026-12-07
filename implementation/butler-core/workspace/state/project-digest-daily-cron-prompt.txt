@@ -1,0 +1,7 @@
+Daily digest of the project chats. Follow the section "Message ingest → Project chats → digests" in AGENTS.md exactly.
+
+In short:
+1. Run `./bin/butler-ingest buffers`. If there are no buffered project messages, do nothing else and end your reply with exactly `NO_REPLY` and nothing else. A turn that ends with no text at all is recorded as a failed cron run.
+2. For each project chat run `./bin/butler-ingest buffer-read <chat_id>` and condense what matters for the project (decisions, tasks and owners, blockers, prices, dates, facts, no chatter) into Markdown, in Russian.
+3. Save it: write the digest to a temporary file, then `./bin/butler-ingest digest-save --project <name> --chat <chat_id> --from <tmpfile> --title "<title>"` (it files the digest under Projects/<name>/Chat Digests/<date>.md and clears the buffer).
+4. Reply with a short summary per project; the cron announces it to Telegram.

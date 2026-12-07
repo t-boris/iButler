@@ -180,7 +180,7 @@ A separate Telegram user-client (`bin/tg-userbot`, Telethon, runs as launchd ser
 ### Project chats → digests (Phase 2)
 
 Allowlisted `project:<name>` chats are buffered raw (workspace, non-vault). The `project-digest-daily` cron wakes you to digest them. Procedure:
-1. `./bin/butler-ingest buffers` — project chats with new messages. Empty → finish silently.
+1. `./bin/butler-ingest buffers` — project chats with new messages. Empty → end your reply with exactly `NO_REPLY` (a cron turn that ends with no text at all is recorded as a failed run, BUG-036).
 2. For EACH: `./bin/butler-ingest buffer-read <chat_id>` → the raw messages. Summarize the **project-relevant** content (decisions, tasks/owners, blockers, prices, dates, facts — skip chit-chat), in Russian, as Markdown. Apply "semantic within": if a message clearly belongs to a different project, note it.
 3. Save: write the digest to a temp file, then `./bin/butler-ingest digest-save --project <name> --chat <chat_id> --from <tmpfile> --title "<chat title>"` → files it to `Projects/<name>/Chat Digests/<date>.md` (auto-allowed by policy) and clears the buffer.
 4. Post a short Telegram summary per project ("📌 VIVA: 2 решения, 1 блокер — детали в Chat Digests/<date>").
