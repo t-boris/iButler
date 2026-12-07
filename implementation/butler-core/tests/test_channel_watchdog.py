@@ -225,7 +225,8 @@ class IncidentCapTest(WatchdogCase):
     def test_a_recovered_channel_that_fails_again_is_a_new_incident(self):
         self.stuck()
         self.gateway.accounts[1]["running"] = True
-        self.tick(120)
+        self.tick(120)                                            # healthy window starts
+        self.tick(600)                                            # sustained healthy for grace_minutes confirms recovery
         self.gateway.stop("tetyana-dyck")
         self.tick(3700)                                           # past the cooldown, the new failure starts its clock
         self.tick(600)
@@ -327,6 +328,163 @@ class FailureReasonTest(WatchdogCase):
         self.assertIn("515", reasons[1])
 
 
+class FlapRecoveryTest(WatchdogCase):
+    """BUG-033: crash-loop flaps (running=True/connected=False or brief healthy polls) must not reset the restart cap."""
+
+    def state(self):
+        return json.loads(self.core.store.meta("channel_watchdog", "{}"))
+
+    def test_running_but_disconnected_channel_is_treated_as_unhealthy(self):
+        self.gateway.heals = False
+        wa = self.gateway.accounts[2]
+        wa["running"] = True
+        wa["connected"] = False
+        wa["lastDisconnect"] = {"status": 405, "error": "status=405 Method Not Allowed", "loggedOut": False}
+        self.tick()
+        self.tick(600)
+        self.assertEqual(self.gateway.restarts, 1)
+        self.assertIn("whatsapp:default", self.alerts()[0]["content"])
+        self.assertIn("405", self.alerts()[0]["content"])
+        # Connected=True starts sustained recovery; omitted/None connected on other accounts stays healthy.
+        wa["connected"] = True
+        self.tick(120)
+        self.assertFalse(any("снова работает" in row["content"] for row in self.alerts()))
+        self.tick(600)
+        self.assertTrue(any("снова работает" in row["content"] for row in self.alerts()))
+        self.assertEqual(self.state()["since"], {})
+
+    def test_connected_none_or_omitted_stays_backwards_compatible(self):
+        self.gateway.accounts[0]["connected"] = None
+        for _ in range(6):
+            self.tick(120)
+        self.assertEqual(self.alerts(), [])
+        self.assertEqual(self.gateway.restarts, 0)
+
+    def test_brief_healthy_flaps_do_not_reset_attempts_or_send_false_recovery(self):
+        self.gateway.heals = False
+        self.gateway.stop("default")
+        self.tick()
+        self.tick(600)
+        self.assertEqual(self.gateway.restarts, 1)
+        # Repeat brief healthy windows (2 min and 8 min, both < 10 min grace) across four hours.
+        for cycle in range(4):
+            self.gateway.accounts[2]["running"] = True
+            self.tick(120)
+            if cycle % 2 == 1:
+                for _ in range(3):                                # 8 minutes healthy, still under grace_minutes (10)
+                    self.tick(120)
+            self.gateway.accounts[2]["running"] = False
+            for _ in range(25):                                   # 50 minutes down across cooldowns
+                self.tick(120)
+        self.assertEqual(self.gateway.restarts, 1)
+        texts = [row["content"] for row in self.alerts()]
+        self.assertEqual(len(texts), 2)                           # initial restart + one "did not help / stopped"
+        self.assertFalse(any("снова работает" in t for t in texts))
+        self.assertEqual(self.state()["attempts"].get("whatsapp:default"), 1)
+        self.assertNotIn("whatsapp:default", self.state()["healthy_since"])
+
+    def test_sustained_healthy_window_sends_one_recovery_and_clears_state(self):
+        self.gateway.heals = False
+        self.gateway.stop("tetyana-dyck")
+        self.tick()
+        self.tick(600)                                            # stuck & restarted (t=600)
+        self.gateway.accounts[1]["running"] = True
+        self.tick(120)                                            # healthy_since = 720 (downtime = 12 min)
+        for _ in range(4):                                        # +480s = 8 min healthy (< 10 min)
+            self.tick(120)
+        self.assertFalse(any("снова работает" in row["content"] for row in self.alerts()))
+        self.assertIn("telegram:tetyana-dyck", self.state()["healthy_since"])
+        self.tick(120)                                            # +600s = 10 min healthy -> confirmed recovery
+        recoveries = [row["content"] for row in self.alerts() if "снова работает" in row["content"]]
+        self.assertEqual(len(recoveries), 1)
+        self.assertIn("12 мин", recoveries[0])
+        state = self.state()
+        for bucket in ("since", "alerted", "attempts", "reasons", "healthy_since"):
+            self.assertNotIn("telegram:tetyana-dyck", state[bucket])
+        # Further healthy ticks remain silent.
+        for _ in range(5):
+            self.tick(120)
+        self.assertEqual(sum("снова работает" in row["content"] for row in self.alerts()), 1)
+
+    def test_healthy_since_persists_across_watchdog_reloads(self):
+        self.gateway.heals = False
+        self.gateway.stop("tetyana-dyck")
+        self.tick()
+        self.tick(600)
+        self.gateway.accounts[1]["running"] = True
+        self.tick(120)                                            # healthy_since persisted
+        reloaded = ChannelWatchdog(self.core, control=self.gateway)
+        self.clock.now += 300                                     # 5 min healthy: not yet recovered
+        reloaded.tick()
+        self.assertFalse(any("снова работает" in row["content"] for row in self.alerts()))
+        self.assertIn("telegram:tetyana-dyck", self.state()["healthy_since"])
+        reloaded_again = ChannelWatchdog(self.core, control=self.gateway)
+        self.clock.now += 300                                     # 10 min healthy: confirms recovery
+        reloaded_again.tick()
+        self.assertEqual(sum("снова работает" in row["content"] for row in self.alerts()), 1)
+        self.assertEqual(self.state()["healthy_since"], {})
+
+    def test_gateway_silence_clears_pending_healthy_window(self):
+        self.gateway.heals = False
+        self.gateway.stop("tetyana-dyck")
+        self.tick()
+        self.tick(600)
+        self.gateway.accounts[1]["running"] = True
+        self.tick(120)                                            # healthy_since starts
+        self.gateway.down = True
+        self.tick(600)                                            # gateway silent -> healthy_since cleared
+        self.assertEqual(self.state()["healthy_since"], {})
+        self.gateway.down = False
+        self.tick(120)                                            # fresh healthy window starts now
+        self.assertFalse(any("снова работает" in row["content"] for row in self.alerts()))
+        self.tick(600)                                            # now sustained for 10 min -> recovered
+        self.assertEqual(sum("снова работает" in row["content"] for row in self.alerts()), 1)
+
+    def test_restart_for_second_channel_does_not_charge_a_recovering_channel(self):
+        self.gateway.heals = False
+        self.gateway.stop("default")
+        self.gateway.stop("tetyana-dyck")
+        self.tick()
+        self.tick(480)
+        self.gateway.accounts[2]["running"] = True
+        self.tick(120)                                            # A is healthy (in healthy_since), B hits 10m -> restarts for B
+        self.assertEqual(self.gateway.restarts, 1)
+        self.assertEqual(self.state()["attempts"].get("telegram:tetyana-dyck"), 1)
+        self.assertEqual(self.state()["attempts"].get("whatsapp:default", 0), 0)
+        self.assertIn("whatsapp:default", self.state()["healthy_since"])
+
+    def test_synthetic_whatsapp_405_flapping_episode_stays_capped(self):
+        """Replay a 20-hour WhatsApp 405 crash loop with mid-handshake and 1-2 poll flaps (BUG-032/BUG-033)."""
+        self.gateway.heals = False
+        wa = self.gateway.accounts[2]
+        wa["lastDisconnect"] = {"at": 1_799_999_000_000, "status": 405, "loggedOut": False,
+                                "error": "status=405 Method Not Allowed"}
+        for poll in range(600):                                   # 20 hours of 2-minute polls
+            mod = poll % 30
+            if mod in (10, 11):                                   # brief 2-poll healthy flap (< 10 min)
+                wa["running"], wa["connected"] = True, True
+            elif mod % 5 == 0:                                    # mid-handshake starting provider (running, not connected)
+                wa["running"], wa["connected"] = True, False
+            else:
+                wa["running"], wa["connected"] = False, False
+            self.tick(120)
+        self.assertEqual(self.gateway.restarts, 1)
+        texts = [row["content"] for row in self.alerts()]
+        self.assertEqual(len(texts), 2)                           # restart notice + single "did not help / stopped"
+        self.assertIn("405", texts[0])
+        self.assertIn("остановлен", texts[1])
+        self.assertFalse(any("снова работает" in t for t in texts))
+        # Outage finally ends: continuous running+connected for 10+ min confirms recovery once.
+        wa["running"], wa["connected"] = True, True
+        for _ in range(6):
+            self.tick(120)
+        texts = [row["content"] for row in self.alerts()]
+        self.assertEqual(len(texts), 3)
+        self.assertIn("снова работает", texts[2])
+        self.assertEqual(self.state()["attempts"], {})
+        self.assertEqual(self.state()["healthy_since"], {})
+
+
 class ReportingTest(WatchdogCase):
     def test_each_incident_is_announced_once_not_every_two_minutes(self):
         self.gateway.heals = False
@@ -343,7 +501,11 @@ class ReportingTest(WatchdogCase):
         self.gateway.stop("tetyana-dyck")
         self.tick()
         self.tick(600)
-        self.tick(120)
+        self.tick(120)                                            # healthy window starts (12 min downtime)
+        self.assertEqual(len(self.alerts()), 1)                   # not confirmed after a single poll
+        self.tick(480)                                            # 8 min healthy: still confirming
+        self.assertEqual(len(self.alerts()), 1)
+        self.tick(120)                                            # 10 min healthy: recovery confirmed
         texts = [row["content"] for row in self.alerts()]
         self.assertEqual(len(texts), 2)
         self.assertIn("снова работает", texts[1])
@@ -355,6 +517,7 @@ class ReportingTest(WatchdogCase):
         self.tick(120)
         self.gateway.accounts[1]["running"] = True
         self.tick(120)
+        self.tick(600)
         self.assertEqual(self.alerts(), [])
 
     def test_a_dead_gateway_is_reported_after_ten_minutes_without_a_restart_attempt(self):
@@ -380,6 +543,9 @@ class ReportingTest(WatchdogCase):
         self.assertIsNone(row[0])
         self.gateway.accounts[1]["running"] = True
         self.tick(120)
+        row = self.core.store.one("SELECT cleared_at FROM alarms WHERE key=?", ("channel:telegram:tetyana-dyck",))
+        self.assertIsNone(row[0])                                 # alarm stays active until recovery is sustained
+        self.tick(600)
         row = self.core.store.one("SELECT cleared_at FROM alarms WHERE key=?", ("channel:telegram:tetyana-dyck",))
         self.assertIsNotNone(row[0])
 

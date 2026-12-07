@@ -6,16 +6,19 @@ only a manual ``openclaw gateway restart`` healed it. This watchdog polls the ch
 
 Rule (the owner's, 2026-11-10):
 
-* an enabled, configured account that is not running for ``grace_minutes`` (10) is reported to the owner;
+* an enabled, configured account that is not running (or explicitly reports ``connected: False``) for ``grace_minutes`` (10)
+  is reported to the owner;
 * the gateway is then restarted, but only while no cron job is running (a restart kills it) and at most once per
   ``cooldown_minutes`` (60); a postponed restart says why in the same message, and the restart happens on the first poll
   after the obstacle is gone;
 * BUG-033: a restart that did not heal a channel is not repeated for the same incident. A channel is tried at most
-  ``max_restarts`` times (1) from the moment it stops until it runs again; once every stuck channel has used its tries
-  the owner is told once that automatic restarts stopped, and the owner lifts the limit by raising ``max_restarts``.
+  ``max_restarts`` times (1) from the moment it stops until it stays healthy continuously for ``grace_minutes``; brief
+  healthy flaps during a crash loop do not declare recovery or reset the counter. Once every stuck channel has used its
+  tries the owner is told once that automatic restarts stopped, and the owner lifts the limit by raising ``max_restarts``.
   A different channel that fails later still gets its own tries;
 * if the channel is still stopped after a restart, the owner is told once per restart;
-* a recovered channel is reported with its downtime; a blip shorter than the grace period is never mentioned;
+* a channel that stays healthy continuously for ``grace_minutes`` is reported recovered with its downtime; a blip shorter
+  than the grace period is never mentioned;
 * BUG-032: the reason the gateway reports for a stopped channel (``lastError`` or ``lastDisconnect``, masked) is shown in
   the alerts and recorded in the diagnostics once per change, so it outlives the gateway's own two-day detail logs;
 * a gateway that does not answer for the grace period is reported, never restarted from here (launchd owns that).
@@ -58,11 +61,11 @@ def reason_of(item, mask=str):
 
 
 def unhealthy(snapshot, mask=str):
-    """Accounts that should be running and are not, with the gateway's reason: ``{"telegram:tetyana-dyck": "..."}``."""
+    """Accounts that should be running and connected and are not, with the gateway's reason: ``{"telegram:tetyana-dyck": "..."}``."""
     found = {}
     for channel, accounts in ((snapshot or {}).get("channelAccounts") or {}).items():
         for item in accounts or []:
-            if item.get("enabled") and item.get("configured") and not item.get("running"):
+            if item.get("enabled") and item.get("configured") and (not item.get("running") or item.get("connected") is False):
                 found[f"{channel}:{item.get('accountId', '?')}"] = reason_of(item, mask)
     return found
 
@@ -83,7 +86,7 @@ class ChannelWatchdog:
             state = json.loads(self.core.store.meta(STATE_KEY, "{}"))
         except ValueError:
             state = {}
-        for name in ("since", "alerted", "follow_up", "attempts", "reasons"):
+        for name in ("since", "alerted", "follow_up", "attempts", "reasons", "healthy_since"):
             state.setdefault(name, {})
         return state
 
@@ -114,9 +117,10 @@ class ChannelWatchdog:
             return result
         self._gateway_answers(state, now)
         bad = unhealthy(snapshot, self.core.diagnostics.mask)
-        self._recovered(state, bad, now)
         for key in bad:
+            state["healthy_since"].pop(key, None)           # a flap back to unhealthy resets the recovery window, not attempts
             state["since"].setdefault(key, now)
+        self._recovered(state, bad, now, grace)
         self._note_reasons(state, bad)
         stuck = sorted(key for key in bad if now - state["since"][key] >= grace)
         result = {"unhealthy": sorted(bad), "stuck": stuck, "restarted": False}
@@ -183,7 +187,8 @@ class ChannelWatchdog:
             outcome = self.control.restart()
             state["last_restart"] = now
             for key in state["since"]:                      # the restart reached every channel that is down right now
-                state["attempts"][key] = state["attempts"].get(key, 0) + 1
+                if key not in state["healthy_since"]:
+                    state["attempts"][key] = state["attempts"].get(key, 0) + 1
             state["follow_up"] = {}
             self.core.diagnostics.record("watchdog.channel.restart", outcome)
             return True
@@ -210,19 +215,24 @@ class ChannelWatchdog:
 
     # -- recovery --------------------------------------------------------------------
 
-    def _recovered(self, state, bad, now):
+    def _recovered(self, state, bad, now, grace):
         for key in [k for k in state["since"] if k not in bad]:
+            healthy_since = state["healthy_since"].setdefault(key, now)
+            if now - healthy_since < grace:
+                continue                                    # BUG-033: brief healthy flaps do not confirm recovery or reset attempts
             since = state["since"].pop(key)
-            state["attempts"].pop(key, None)                # a recovered channel starts a new incident next time
+            state["healthy_since"].pop(key, None)
+            state["attempts"].pop(key, None)                # a confirmed recovery starts a new incident next time
             state["reasons"].pop(key, None)
             if state["alerted"].pop(key, None) is not None:
-                self._say(f"✅ Канал {key} снова работает (простой {minutes(now - since)} мин).",
+                self._say(f"✅ Канал {key} снова работает (простой {minutes(healthy_since - since)} мин).",
                           f"recovered:{key}:{int(since)}")
                 self.core.diagnostics.clear_alarm(f"channel:{key}")
 
     # -- the gateway itself ------------------------------------------------------------
 
     def _gateway_silent(self, state, now, grace, detail):
+        state["healthy_since"].clear()                      # cannot confirm continuous channel health while gateway is silent
         state.setdefault("down_since", now)
         silent = now - state["down_since"]
         if silent >= grace and not state.get("down_alerted"):
