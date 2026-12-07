@@ -2464,7 +2464,14 @@ def create_scene_card(
     canvas.save(out_path, format="PNG", optimize=True)
 
 
-def _run(command: list[str], *, timeout: int = 600, capture: bool = True) -> subprocess.CompletedProcess[str]:
+def _run(
+    command: list[str],
+    *,
+    timeout: int = 600,
+    capture: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run one command. ``env`` is that command's own environment (a secret it needs, BUG-043); None inherits ours."""
     try:
         return subprocess.run(
             command,
@@ -2473,6 +2480,7 @@ def _run(command: list[str], *, timeout: int = 600, capture: bool = True) -> sub
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
             timeout=timeout,
+            env=env,
         )
     except FileNotFoundError as exc:
         raise RenderError(f"required executable not found: {command[0]}") from exc
@@ -2667,16 +2675,15 @@ def _tts_openai(
         max_usd=max_usd,
         estimate_usd=0.01,
     )
-    if not os.environ.get("OPENAI_API_KEY"):
-        # Dispatch workers strip OPENAI_API_KEY from their env (codex auth
-        # hygiene), so fall back to the same key the whisper transcriber uses.
-        key = _openai_key_from_openclaw_config()
-        if not key:
-            raise RenderError(
-                "no OpenAI API key (env OPENAI_API_KEY or openclaw.json "
-                "skills.entries.openai-whisper-api.apiKey); no paid TTS call was made"
-            )
-        os.environ["OPENAI_API_KEY"] = key
+    # Dispatch workers strip OPENAI_API_KEY from their env (codex auth hygiene), so fall back to the same key the whisper
+    # transcriber uses. The key goes into the speech command's own environment only (BUG-043): setting it in os.environ made
+    # every later child of the renderer (ffmpeg, ffprobe, the notifier) inherit it.
+    key = os.environ.get("OPENAI_API_KEY") or _openai_key_from_openclaw_config()
+    if not key:
+        raise RenderError(
+            "no OpenAI API key (env OPENAI_API_KEY or openclaw.json "
+            "skills.entries.openai-whisper-api.apiKey); no paid TTS call was made"
+        )
     raw = out_path.with_suffix(".openai.wav")
     narration = re.sub(NARRATION_MARKER_RE, "", text).strip()
     if not narration:
@@ -2704,6 +2711,7 @@ def _tts_openai(
             str(raw),
         ],
         timeout=300,
+        env={**os.environ, "OPENAI_API_KEY": key},
     )
     _convert_audio(raw, out_path, tempo=tempo)
     raw.unlink(missing_ok=True)
