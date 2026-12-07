@@ -9,6 +9,7 @@ text (sender, subject, date, summary) and counts.
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import time
@@ -19,6 +20,20 @@ from .base import DONE, NOT_DONE, UNKNOWN, Adapter, Ambiguous, NotDispatched, Re
 SCAN_TIMEOUT = 900
 REPLY_TIMEOUT = 240
 LOOKUP_TIMEOUT = 240
+QUERY_TIMEOUTS = {
+    "running": 30,
+    "status": 30,
+    "folders": 120,
+    "headers": 600,
+    "list_messages": 300,
+    "unread": 300,
+    "mark_read": 600,
+    "scan": SCAN_TIMEOUT,
+    "read_body": 120,
+    "open_reply": 120,
+    "capture_outgoing": 120,
+    "find_sent": 180,
+}
 SENT_GRACE = 600               # a sent message may take a moment to land in the Sent mailbox
 EXIT_MAIL_APP = 6
 
@@ -36,12 +51,15 @@ class MailAdapter(Adapter):
     def environment(self):
         return {"HOME": str(Path.home()), "USER": os.environ.get("USER", ""), "LANG": os.environ.get("LANG", "en_US.UTF-8"),
                 "TMPDIR": os.environ.get("TMPDIR", "/tmp"), **self.extra_env, "PATH": self.path_env,
-                "PYTHONPATH": str(self.workspace)}
+                "PYTHONPATH": str(self.workspace), "BUTLER_MAIL_DIRECT": "1"}
 
-    def _cli(self, arguments, timeout):
+    def _cli(self, arguments, timeout, stdin_text=None):
+        kwargs = {"capture_output": True, "text": True, "timeout": timeout,
+                  "env": self.environment(), "cwd": str(self.workspace)}
+        if stdin_text is not None:
+            kwargs["input"] = stdin_text
         try:
-            return self.run([str(self.cli), *arguments], capture_output=True, text=True, timeout=timeout,
-                            env=self.environment(), cwd=str(self.workspace))
+            return self.run([str(self.cli), *arguments], **kwargs)
         except FileNotFoundError:
             raise NotDispatched("butler-mail is not installed") from None
         except subprocess.TimeoutExpired:
@@ -125,3 +143,160 @@ class MailAdapter(Adapter):
         if (payload.get("age") or 0) < SENT_GRACE:
             return UNKNOWN, {"reason": "send started recently; the Sent mailbox may lag"}
         return NOT_DONE, {}
+
+    # -- query (typed Mail.app proxy for sandboxed local workers) ------------------------
+
+    @staticmethod
+    def _require_str(params, key):
+        value = params.get(key)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{key} must be a non-empty string")
+        return value
+
+    @staticmethod
+    def _optional_str(params, key):
+        value = params.get(key)
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{key} must be a non-empty string")
+        return value
+
+    @staticmethod
+    def _require_int(params, key):
+        value = params.get(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{key} must be an integer")
+        return value
+
+    @staticmethod
+    def _optional_float(params, key):
+        value = params.get(key)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{key} must be a finite number")
+        return float(value)
+
+    def query(self, params):
+        """Run one typed, allowlisted butler-mail command inside the unsandboxed core daemon."""
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        action = str(params.get("action") or "")
+        if action not in QUERY_TIMEOUTS:
+            raise ValueError(f"unknown mail query action: {action!r}")
+        stdin_text = None
+        expect = dict
+        if action == "running":
+            arguments = ["running", "--json"]
+        elif action == "status":
+            arguments = ["status"]
+        elif action == "folders":
+            arguments = ["folders"]
+            expect = list
+        elif action == "headers":
+            hours = self._optional_float(params, "hours")
+            hours = 24.0 if hours is None else hours
+            if not (0 < hours <= 24 * 365):
+                raise ValueError("hours must be between 0 and 8760")
+            arguments = ["headers", "--hours", str(hours)]
+        elif action == "list_messages":
+            account = self._require_str(params, "account")
+            mailbox = self._require_str(params, "mailbox")
+            since_ts = self._optional_float(params, "since_ts")
+            since_ts = 0.0 if since_ts is None else since_ts
+            arguments = ["list-messages", f"--account={account}", f"--mailbox={mailbox}",
+                         f"--since-ts={since_ts}", "--json"]
+            expect = list
+        elif action == "unread":
+            account = self._optional_str(params, "account")
+            mailbox = self._optional_str(params, "mailbox")
+            if mailbox and not account:
+                raise ValueError("mailbox requires account")
+            arguments = ["unread", "--json"]
+            if account:
+                arguments.append(f"--account={account}")
+            if mailbox:
+                arguments.append(f"--mailbox={mailbox}")
+            if params.get("summary_only"):
+                arguments.append("--summary")
+        elif action == "mark_read":
+            all_accounts = bool(params.get("all_accounts"))
+            account = self._optional_str(params, "account")
+            mailbox = self._optional_str(params, "mailbox")
+            mail_ids = params.get("mail_ids")
+            if mailbox and not account:
+                raise ValueError("mailbox requires account")
+            if mail_ids is not None:
+                if not isinstance(mail_ids, list) or not mail_ids or any(isinstance(i, bool) or not isinstance(i, int) for i in mail_ids):
+                    raise ValueError("mail_ids must be a non-empty list of integers")
+                if not account or not mailbox:
+                    raise ValueError("mail_ids requires both account and mailbox")
+            if not all_accounts and not account:
+                raise ValueError("mark_read requires all_accounts=True or account")
+            arguments = ["mark-read", "--spec-stdin", "--json"]
+            stdin_text = json.dumps({"all_accounts": all_accounts, "account": account,
+                                     "mailbox": mailbox, "mail_ids": mail_ids}, ensure_ascii=False)
+        elif action == "scan":
+            slot = str(params.get("slot") or "manual")
+            if slot not in ("morning", "evening", "manual"):
+                raise ValueError(f"invalid slot: {slot!r}")
+            since_ts = self._optional_float(params, "since_ts")
+            lookback_hours = self._optional_float(params, "lookback_hours")
+            if lookback_hours is not None and not (0 < lookback_hours <= 24 * 365):
+                raise ValueError("lookback_hours must be between 0 and 8760")
+            arguments = ["scan", "--json", "--slot", slot]
+            if since_ts is not None:
+                arguments += ["--since-ts", str(since_ts)]
+            if lookback_hours is not None:
+                arguments += ["--hours", str(lookback_hours)]
+        elif action == "read_body":
+            account = self._require_str(params, "account")
+            mailbox = self._require_str(params, "mailbox")
+            mail_id = self._require_int(params, "mail_id")
+            arguments = ["read-body", f"--account={account}", f"--mailbox={mailbox}", f"--id={mail_id}", "--json"]
+        elif action == "open_reply":
+            account = self._require_str(params, "account")
+            mailbox = self._require_str(params, "mailbox")
+            mail_id = self._require_int(params, "mail_id")
+            text = params.get("text")
+            if not isinstance(text, str):
+                raise ValueError("text must be a string")
+            arguments = ["open-reply-raw", "--spec-stdin", "--json"]
+            stdin_text = json.dumps({"account": account, "mailbox": mailbox, "mail_id": mail_id, "text": text},
+                                    ensure_ascii=False)
+        elif action == "capture_outgoing":
+            outgoing_id = self._require_int(params, "outgoing_id")
+            arguments = ["capture-outgoing", f"--id={outgoing_id}", "--json"]
+        elif action == "find_sent":
+            account = self._require_str(params, "account")
+            subject = params.get("subject")
+            if not isinstance(subject, str):
+                raise ValueError("subject must be a string")
+            since_ts = self._optional_float(params, "since_ts")
+            if since_ts is None:
+                raise ValueError("since_ts is required")
+            arguments = ["find-sent-raw", "--spec-stdin", "--json"]
+            stdin_text = json.dumps({"account": account, "subject": subject, "since_ts": since_ts}, ensure_ascii=False)
+        else:
+            raise ValueError(f"unknown mail query action: {action!r}")
+
+        result = self._cli(arguments, QUERY_TIMEOUTS[action], stdin_text=stdin_text)
+        if result.returncode == EXIT_MAIL_APP:
+            tail = (result.stderr or "").strip().splitlines()[-1:] or ["Mail.app unavailable"]
+            raise NotDispatched(tail[0][:240])
+        if result.returncode:
+            tail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or [f"butler-mail exit {result.returncode}"]
+            raise Rejected(tail[0][:240])
+        payload = self._payload(result)
+        if not isinstance(payload, expect):
+            raise Ambiguous(f"butler-mail {action} answered without valid JSON")
+        if action == "read_body":
+            if not isinstance(payload.get("body"), str):
+                raise Ambiguous("butler-mail read_body answered without body text")
+            return payload["body"]
+        if action == "find_sent":
+            if "found" not in payload:
+                raise Ambiguous("butler-mail find_sent answered without found field")
+            return payload["found"]
+        return payload

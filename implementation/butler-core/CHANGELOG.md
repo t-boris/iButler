@@ -2,6 +2,12 @@
 
 Semantic versioning per package (DEC-040). Each entry names the migration wave and the decisions it implements.
 
+## 0.19.1 — 2026-11-20 (sandboxed worker Mail.app proxy)
+
+- Codex workers run inside macOS Seatbelt (`--sandbox workspace-write`), which denies `com.apple.hiservices-xpcservice`, LaunchServices/Apple Events, and `sysmond` (`pgrep`), causing `osascript` Mail queries to fail with `Connection invalid; The variable accounts is not defined. (-2753)` and `pgrep -x Mail` to falsely report Mail.app closed.
+- Add a typed, allowlisted `mail.query` RPC on the core socket (`server.py`, `service.py`, `adapters/mail.py`) so sandboxed local callers reach Mail.app through the unsandboxed `ButlerCore.app` daemon (`BUTLER_MAIL_DIRECT=1` prevents recursion) while keeping Codex's `workspace-write` filesystem sandbox intact.
+- Workspace `lib/mail.py` and `bin/butler-mail`: detect Seatbelt / XPC Apple Events blocks, transparently proxy structured Mail operations (`running`, `status`, `folders`, `headers`, `list_messages`, `unread`, `mark_read`, `scan`, `read_body`, `open_reply`, `capture_outgoing`, `find_sent`) through `butler-core`, fix `mail_running()` sandbox false-negative, classify `Connection invalid` / `-2753` / `hiservices-xpcservice` as `MailAppUnavailable`, and add first-class `unread` and `mark-read` subcommands.
+
 ## 0.19.0 — 2026-11-10 (channel watchdog)
 
 - BUG-016: channel watchdog (`channels.py`, scheduler entry `channel-watchdog`, every 120 s). An enabled, configured account that is not running for 10 minutes (`channelAccounts` of `openclaw channels status --json`, Telegram and WhatsApp) is reported to the owner (`alert` delivery, keys `channel-watchdog:*`, core alarm `channel:<channel>:<account>`) and the gateway is restarted with `openclaw gateway restart` — only while no cron job has `runningAtMs` set in `~/.openclaw/cron/jobs-state.json`, and at most once per 60 minutes. A postponed restart says why in the alert and happens on the first poll after the obstacle is gone; an unreadable cron state blocks it. If the channel is still stopped after a restart the owner is told once per restart; a recovery is reported with its downtime; a blip shorter than the grace period is never mentioned. A gateway that does not answer for 10 minutes is reported, not restarted (launchd owns that). State is kept in `meta` (`channel_watchdog`) and survives a restart of the core.

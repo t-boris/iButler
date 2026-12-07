@@ -147,6 +147,7 @@ class Server:
             "backup.run": (lambda p, c: self.backup.run(), ALL),
             "backup.status": (lambda p, c: self.backup.status(), ALL),
             "cron.reconcile": (lambda p, c: self.cron.reconcile(), ALL),
+            "mail.query": (lambda p, c: core.mail_query(p), ALL),
         }
 
     @staticmethod

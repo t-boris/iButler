@@ -7,8 +7,11 @@ import unittest
 from zoneinfo import ZoneInfo
 
 from butler_core.adapters.mail import MailAdapter
+from butler_core.client import Client, CoreError
+from butler_core.server import Server
 from butler_core.service import Core
 from support import OWNER, CoreCase, base_config
+from test_runtime import short_dir
 
 ZONE = ZoneInfo("America/Chicago")
 
@@ -46,6 +49,52 @@ if args[0] == "find-sent":
     age = None if started is None else int((here / "age").read_text()) if (here / "age").exists() else (None if started is None else 1)
     found = {"message_id": "<sent-1@example.com>", "mailbox": "Sent"} if (here / "found").exists() else None
     print(json.dumps({"key": args[1], "started_at": started, "sent_at": None, "found": found, "age": age}))
+    sys.exit(0)
+if args[0] == "running":
+    if mode == "mail-closed":
+        print(json.dumps({"mail_running": False}))
+    else:
+        print(json.dumps({"mail_running": True}))
+    sys.exit(0)
+if args[0] == "status":
+    print(json.dumps({"mail_running": mode != "mail-closed", "direct": __import__("os").environ.get("BUTLER_MAIL_DIRECT")}))
+    sys.exit(0)
+if args[0] == "folders":
+    if mode == "mail-closed":
+        print("error: Mail.app unavailable: Mail.app is not running", file=sys.stderr); sys.exit(6)
+    if mode == "mail-error":
+        print("error: mailbox exploded", file=sys.stderr); sys.exit(1)
+    print(json.dumps([{"name": "t.boris@gmail.com", "inbox": "INBOX", "user": "boris"}]))
+    sys.exit(0)
+if args[0] == "headers":
+    print(json.dumps({"hours": float(opt("--hours", "24")), "folders": 1, "messages": [], "errors": []}))
+    sys.exit(0)
+if args[0] == "list-messages":
+    acc = next(a.split("=", 1)[1] for a in args if a.startswith("--account="))
+    mb = next(a.split("=", 1)[1] for a in args if a.startswith("--mailbox="))
+    print(json.dumps([{"account": acc, "mailbox": mb, "mail_id": 9, "message_id": "<m9>", "sender": "a@b", "subject": "hi", "received": 100.0, "unread": True}]))
+    sys.exit(0)
+if args[0] == "unread":
+    print(json.dumps({"accounts_checked": ["t.boris@gmail.com"], "folders_checked": 1, "unread_entries": 2, "folders_with_unread": [{"account": "t.boris@gmail.com", "mailbox": "INBOX", "unread": 2}], "errors": [], "summary": "--summary" in args}))
+    sys.exit(0)
+if args[0] == "mark-read":
+    spec = json.loads(sys.stdin.read())
+    print(json.dumps({"accounts_checked": ["t.boris@gmail.com"], "folders_checked": 1, "unread_before": 2, "marked_read": 2, "remaining_unread": 0, "errors": [], "spec": spec}))
+    sys.exit(0)
+if args[0] == "read-body":
+    print(json.dumps({"body": "local body text"}))
+    sys.exit(0)
+if args[0] == "open-reply-raw":
+    spec = json.loads(sys.stdin.read())
+    print(json.dumps({"outgoing_id": 77, "text": spec["text"]}))
+    sys.exit(0)
+if args[0] == "capture-outgoing":
+    print(json.dumps({"outgoing_id": 77, "subject": "Re: hi", "sender": "t.boris@gmail.com", "to": ["a@b"], "cc": [], "content": "hi"}))
+    sys.exit(0)
+if args[0] == "find-sent-raw":
+    spec = json.loads(sys.stdin.read())
+    found = {"message_id": "<s1>", "mailbox": "Sent"} if spec["subject"].startswith("Re:") else None
+    print(json.dumps({"found": found}))
     sys.exit(0)
 sys.exit(2)
 '''
@@ -228,6 +277,68 @@ class ReplyTest(MailCase):
         self.core.approvals.grant(op["id"], op["review_code"], "terminal:owner", "terminal")
         self.assertEqual(self.core.operations.run(op["id"]), "requested")           # not dispatched: retry later
         self.assertFalse((self.ws / "sent.json").exists())
+
+
+class QueryProxyTest(MailCase):
+    def setUp(self):
+        super().setUp()
+        self.sockdir = short_dir()
+        self.sock = self.sockdir / "core.sock"
+        self.server = Server(self.core, self.sock, classify=lambda pid: "local")
+        self.server.start()
+        self.client = Client(self.sock)
+
+    def tearDown(self):
+        self.server.stop()
+        import shutil
+        shutil.rmtree(self.sockdir, ignore_errors=True)
+        super().tearDown()
+
+    def test_query_runs_allowlisted_mail_actions_with_direct_env(self):
+        status = self.client.call("mail.query", action="status")
+        self.assertEqual(status["result"], {"mail_running": True, "direct": "1"})
+        running = self.client.call("mail.query", action="running")
+        self.assertEqual(running["result"], {"mail_running": True})
+        folders = self.client.call("mail.query", action="folders")
+        self.assertEqual(folders["result"], [{"name": "t.boris@gmail.com", "inbox": "INBOX", "user": "boris"}])
+        listed = self.client.call("mail.query", action="list_messages", account="-leading", mailbox="-box", since_ts=10)
+        self.assertEqual((listed["result"][0]["account"], listed["result"][0]["mailbox"]), ("-leading", "-box"))
+        unread = self.client.call("mail.query", action="unread", summary_only=True)
+        self.assertTrue(unread["result"]["summary"])
+        marked = self.client.call("mail.query", action="mark_read", all_accounts=True)
+        self.assertEqual(marked["result"]["marked_read"], 2)
+        self.assertEqual(marked["result"]["spec"]["all_accounts"], True)
+        body = self.client.call("mail.query", action="read_body", account="a", mailbox="INBOX", mail_id=1)
+        self.assertEqual(body["result"], "local body text")
+        opened = self.client.call("mail.query", action="open_reply", account="a", mailbox="INBOX", mail_id=1, text="--flag-like")
+        self.assertEqual(opened["result"], {"outgoing_id": 77, "text": "--flag-like"})
+        captured = self.client.call("mail.query", action="capture_outgoing", outgoing_id=77)
+        self.assertEqual(captured["result"]["outgoing_id"], 77)
+        found = self.client.call("mail.query", action="find_sent", account="a", subject="Re: hi", since_ts=1.0)
+        self.assertEqual(found["result"]["mailbox"], "Sent")
+        missing = self.client.call("mail.query", action="find_sent", account="a", subject="Nope", since_ts=1.0)
+        self.assertIsNone(missing["result"])
+        scanned = self.client.call("mail.query", action="scan", slot="manual", since_ts=100.0)
+        self.assertEqual(scanned["result"]["reading"], "rd-20261024T0830-ab12")
+
+    def test_query_surfaces_unavailable_errors_and_rejects_invalid_requests(self):
+        self.mode("mail-closed")
+        res = self.client.call("mail.query", action="folders")
+        self.assertEqual(res["mail_error"], "unavailable")
+        self.assertIn("Mail.app", res["message"])
+        self.mode("mail-error")
+        res = self.client.call("mail.query", action="folders")
+        self.assertEqual(res["mail_error"], "error")
+        self.assertIn("exploded", res["message"])
+        with self.assertRaises(CoreError) as bad_action:
+            self.client.call("mail.query", action="eval_applescript")
+        self.assertEqual(bad_action.exception.code, "ValueError")
+        with self.assertRaises(CoreError) as bad_scope:
+            self.client.call("mail.query", action="mark_read")
+        self.assertEqual(bad_scope.exception.code, "ValueError")
+        with self.assertRaises(CoreError) as bad_ids:
+            self.client.call("mail.query", action="mark_read", all_accounts=True, mail_ids=[1])
+        self.assertEqual(bad_ids.exception.code, "ValueError")
 
 
 def json_params(op, core):
