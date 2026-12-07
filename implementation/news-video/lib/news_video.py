@@ -20,11 +20,13 @@ import fcntl
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
 import textwrap
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlparse
@@ -39,6 +41,16 @@ RUNS_ROOT = Path(os.environ.get("BUTLER_NEWS_VIDEO_RUNS", DEFAULT_WORKSPACE / "r
 
 FFMPEG = "/opt/homebrew/bin/ffmpeg"
 FFPROBE = "/opt/homebrew/bin/ffprobe"
+# Narration is shorter than its scene, and a stream-copy concat stretched the last audio packet of every scene up to
+# the next scene's start (0.1-0.46 s, 42 times in a 10-minute episode). Apple's player accumulates that mismatch: from
+# about the third minute it drops audio, by the sixth it is silent (BUG-014, measured on the Jabra output 2026-11-02).
+# Two layers fix it: `apad` pads each scene's narration to the scene's `-t`, and `_concat_scenes` re-encodes the audio
+# once with `aresample=async=1`, which re-anchors every packet to its timestamp (video and audio are quantised to
+# frames and to 1024-sample packets, so a copy concat always leaves a 7-90 ms gap per scene). The result is then
+# checked, and an episode whose packets do not tile the timeline is refused instead of published.
+SCENE_AUDIO_FILTER = "loudnorm=I=-16:TP=-1:LRA=11,apad"
+CONCAT_AUDIO_FILTER = "aresample=async=1:first_pts=0"
+AUDIO_PACKET_SECONDS = 1024 / 48000  # one AAC packet at 48 kHz
 SAY = "/usr/bin/say"
 PYTHON = "/opt/miniconda3/bin/python"
 OPENAI_TTS_CLI = "/Users/boris/.codex/skills/speech/scripts/text_to_speech.py"
@@ -47,9 +59,14 @@ ALLOWED_TTS_PROVIDERS = {"edge", "macos", "openai", "none"}
 # Free Microsoft neural voices via edge-tts; no API key and no billing involved.
 EDGE_TTS_DEFAULT_VOICE = "ru-RU-DmitryNeural"
 EDGE_TTS_BASELINE_WPM = 175
+# The service sometimes closes a connection before sending audio; a retry succeeds.
+EDGE_TTS_ATTEMPTS = 3
+EDGE_TTS_RETRY_SECONDS = 2.0
 MACOS_FALLBACK_VOICE = "Milena"
 DEFAULT_TTS_VOICES = {"edge": EDGE_TTS_DEFAULT_VOICE, "macos": MACOS_FALLBACK_VOICE, "openai": "cedar"}
 OPENCLAW = "/opt/homebrew/bin/openclaw"
+# Owner notices (a degraded voice) go through Butler's notifier for both Butler and Bamberg News.
+OWNER_NOTIFY = Path("/Users/boris/.openclaw/workspace-butler/bin/butler-notify")
 # The gateway refuses outbound local media from workspace-* directories; only
 # state-level roots such as ~/.openclaw/media are allowed, so publish stages
 # artifacts there before sending.
@@ -72,6 +89,7 @@ LANDSCAPE_FORMAT: dict[str, int] = {"width": 1920, "height": 1080, "fps": 30}
 
 PROFILE_RULES: dict[str, dict[str, Any]] = {
     "daily": {
+        "format": LANDSCAPE_FORMAT,  # Boris 2026-10-27: desktop/TV, not portrait.
         "max_factual_scenes": 10,
         "target_seconds": (45, 180),
         "default_title": "Главное к этому часу",
@@ -90,6 +108,7 @@ PROFILE_RULES: dict[str, dict[str, Any]] = {
     # Boris's own tiered edition (2026-07-20): local→state→US→world plus
     # AI/swdev/science/business/markets/crypto/ukraine sections.
     "butler-daily": {
+        "format": LANDSCAPE_FORMAT,  # Boris 2026-10-27: desktop/TV, not portrait.
         "max_factual_scenes": 30,
         "target_seconds": (150, 600),
         "default_title": "Главное к этому часу",
@@ -126,6 +145,13 @@ SLIDE_CROSSFADE_SECONDS = 0.7
 NARRATION_MARKER_RE = re.compile(r"\[(pause|breath|beat)(?::([0-9]*\.?[0-9]+))?\]", re.IGNORECASE)
 NARRATION_SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
 NARRATION_PARAGRAPH_RE = re.compile(r"\n\s*\n+")
+# Workers write «…минимума[pause:0.3]. Также…»: the marker splits the text before its
+# punctuation, which then opens the next chunk. Spoken on its own a "." is read aloud as
+# «точка» by macOS and returns no audio at all from edge-tts (2026-12-03). The marker is
+# already the pause, so that leading punctuation is dropped; a dash counts only when it
+# stands alone (a minus sign before a number is speech).
+NARRATION_LEADING_PUNCT_RE = re.compile(r"^(?:[\s.,;:!?…]|[—–-](?=\s|$))+")
+NARRATION_SPEAKABLE_RE = re.compile(r"\w")
 
 DEFAULT_MARKER_PAUSES = {
     "pause": 0.35,
@@ -403,10 +429,14 @@ def _narration_script(text: str) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
 
     def push_text(chunk: str) -> None:
-        cleaned = re.sub(r"\s+", " ", chunk).strip(" \n\t")
+        cleaned = NARRATION_LEADING_PUNCT_RE.sub("", re.sub(r"\s+", " ", chunk)).strip(" \n\t")
         if not cleaned:
             return
-        sentences = [sentence.strip() for sentence in NARRATION_SENTENCE_RE.split(cleaned) if sentence.strip()]
+        sentences = [
+            sentence.strip()
+            for sentence in NARRATION_SENTENCE_RE.split(cleaned)
+            if NARRATION_SPEAKABLE_RE.search(sentence)
+        ]
         if not sentences:
             return
         for index, sentence in enumerate(sentences):
@@ -1827,7 +1857,7 @@ def _render_motion_scene(
             "-map",
             "2:a:0",
             "-af",
-            "loudnorm=I=-16:TP=-1:LRA=11",
+            SCENE_AUDIO_FILTER,
             "-c:v",
             "libx264",
             "-preset",
@@ -2460,7 +2490,7 @@ def probe_media(path: str | Path) -> dict[str, Any]:
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
+            "format=duration:stream=index,codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels,duration",
             "-of",
             "json",
             str(path),
@@ -2550,7 +2580,9 @@ def _edge_rate_percent(rate: int) -> str:
     return f"{max(-50, min(50, percent)):+d}%"
 
 
-def _tts_edge(text: str, out_path: Path, *, voice: str, rate: int, tempo: float = TTS_TEMPO) -> None:
+def _tts_edge(
+    text: str, out_path: Path, *, voice: str, rate: int, tempo: float = TTS_TEMPO, attempts: int = EDGE_TTS_ATTEMPTS
+) -> None:
     """Neural narration through the free edge-tts voices (no API key, no billing).
 
     Pause/[breath] markers are honored the same way as for macOS: speech parts
@@ -2583,12 +2615,21 @@ def _tts_edge(text: str, out_path: Path, *, voice: str, rate: int, tempo: float 
             if part["kind"] == "text":
                 raw = temp_dir / f"speech-{speech_index:03d}.mp3"
                 out = temp_dir / f"speech-{speech_index:03d}.wav"
-                try:
-                    asyncio.run(_synthesize(str(part["text"]), raw))
-                except Exception as exc:
-                    raise RenderError(f"edge-tts synthesis failed (network?): {exc}") from exc
-                if not raw.is_file() or _duration(raw) <= 0.15:
-                    raise RenderError("edge-tts produced an empty audio file")
+                failure: Exception | None = None
+                for attempt in range(1, attempts + 1):
+                    try:
+                        raw.unlink(missing_ok=True)
+                        asyncio.run(_synthesize(str(part["text"]), raw))
+                        if raw.is_file() and _duration(raw) > 0.15:
+                            failure = None
+                            break
+                        failure = RenderError("edge-tts produced an empty audio file")
+                    except Exception as exc:  # noqa: BLE001 — network, protocol and service errors alike
+                        failure = exc
+                    if attempt < attempts:
+                        time.sleep(EDGE_TTS_RETRY_SECONDS * attempt)
+                if failure is not None:
+                    raise RenderError(f"edge-tts synthesis failed after {attempts} attempts: {failure}") from failure
                 _convert_audio(raw, out, tempo=tempo)
                 raw.unlink(missing_ok=True)
                 parts.append(out)
@@ -2682,6 +2723,70 @@ def estimate_openai_tts_cost(episode: dict[str, Any]) -> float:
     return math.ceil(raw * 100.0) / 100.0
 
 
+def _core_client():
+    try:
+        from lib import butler_core_client
+    except ImportError:
+        # Repository overlays have their own lib package, which can shadow the
+        # deployed client. Load that client explicitly instead of bypassing it.
+        import importlib.util
+        client_path = DEFAULT_WORKSPACE / "lib" / "butler_core_client.py"
+        if not client_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("butler_core_client_overlay", client_path)
+        if spec is None or spec.loader is None:
+            raise RenderError("cannot load Butler core export client")
+        butler_core_client = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(butler_core_client)
+    return butler_core_client
+
+
+def _narration_persona() -> str:
+    return "bamberg-news" if "workspace-bamberg-news" in str(Path(__file__).resolve()) else "butler"
+
+
+def authorize_narration_export(tts: str, voice: str, episode: dict[str, Any]) -> tuple[str, str, bool, list[str]]:
+    """W5: narration leaving the machine is a core export operation while the `exports` switch is on.
+
+    Returns the narration provider and voice to use, whether the edge fallback may be
+    used, and warnings. A refused or unreachable core never exports: the episode is
+    rendered with the offline macOS voice instead (DEC-061)."""
+    core = _core_client()
+    if tts not in ("openai", "edge") or core is None or not core.switched("exports"):
+        return tts, voice, True, []
+    persona = _narration_persona()
+    chars = sum(len(str(scene.get("narration", "")).strip()) for scene in episode.get("scenes", []))
+    if chars <= 0:
+        return tts, voice, True, []
+
+    def authorized(provider: str) -> tuple[bool, str]:
+        try:
+            op = core.Client().execute(f"export.narration.{provider}", persona, f"tts:{provider}",
+                                       {"episode_id": episode.get("episode_id"), "chars": chars},
+                                       f"narration:{episode.get('episode_id')}:{provider}",
+                                       principal=f"agent:{persona}", timeout=30)
+            return op.get("state") == "succeeded", str(op.get("state") or "") + (f": {op['reason']}" if op.get("reason") else "")
+        except Exception as exc:  # noqa: BLE001 — any failure means: do not export
+            return False, f"unavailable: {type(exc).__name__}"
+
+    warnings: list[str] = []
+    primary_ok, primary_state = authorized(tts)
+    if not primary_ok and tts == "openai":
+        raise RenderError(f"OpenAI narration export {primary_state}; refusing to change the requested voice")
+    if not primary_ok:
+        warnings.append(f"narration export via {tts} {primary_state}; rendered with the offline macOS voice")
+        return "macos", MACOS_FALLBACK_VOICE, False, warnings
+    return tts, voice, False if tts == "openai" else primary_ok, warnings
+
+
+def _require_audible_audio(path: Path) -> None:
+    """Reject empty or effectively silent synthesized narration."""
+    result = _run([FFMPEG, "-hide_banner", "-i", str(path), "-vn", "-af", "volumedetect", "-f", "null", "-"], timeout=1800)
+    match = re.search(r"max_volume:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*dB", result.stderr or "")
+    if not match or float(match.group(1)) <= -60:
+        raise RenderError(f"narration is silent or audio level cannot be determined: {path}")
+
+
 def make_scene_audio(
     scene: dict[str, Any],
     out_path: Path,
@@ -2692,7 +2797,15 @@ def make_scene_audio(
     approval: str | None,
     max_usd: float | None,
     tempo: float = TTS_TEMPO,
+    edge_allowed: bool = True,
+    voice_health: dict[str, str] | None = None,
 ) -> tuple[float, list[str]]:
+    """Voice one scene with the first working voice of the chain.
+
+    `voice_health` lives for one render: a voice that failed a whole scene gets a single
+    attempt in the next scenes until it works again, so a service that is down for minutes
+    costs one scene's retries, not every scene's (2026-12-03: edge-tts outage, 9.6-minute
+    Bamberg render against a 10-minute shell limit)."""
     narration = str(scene.get("narration", "")).strip()
     hint = float(scene.get("duration_hint", 0) or 0)
     warnings: list[str] = []
@@ -2702,45 +2815,139 @@ def make_scene_audio(
         if narration and tts == "none":
             warnings.append(f"scene {scene['id']}: caption-only; TTS disabled")
         return seconds, warnings
-    try:
-        if tts == "edge":
-            try:
-                _tts_edge(narration, out_path, voice=voice, rate=rate, tempo=tempo)
-            except RenderError as exc:
-                warnings.append(
-                    f"scene {scene['id']}: edge TTS failed, fell back to macOS {MACOS_FALLBACK_VOICE}: {exc}"
-                )
-                _tts_macos(narration, out_path, voice=MACOS_FALLBACK_VOICE, rate=rate, tempo=tempo)
-        elif tts == "macos":
-            _tts_macos(narration, out_path, voice=voice, rate=rate, tempo=tempo)
-        elif tts == "openai":
-            try:
-                _tts_openai(narration, out_path, voice=voice, approval=approval, max_usd=max_usd, tempo=tempo)
-            except RenderError as exc:
-                # A release must never lose its voice to a paid-API hiccup:
-                # degrade to the free neural voice (which itself degrades to
-                # the offline macOS voice) and record the downgrade.
-                warnings.append(
-                    f"scene {scene['id']}: OpenAI TTS failed, fell back to edge {EDGE_TTS_DEFAULT_VOICE}: {exc}"
-                )
-                try:
-                    _tts_edge(narration, out_path, voice=EDGE_TTS_DEFAULT_VOICE, rate=rate, tempo=tempo)
-                except RenderError as edge_exc:
-                    warnings.append(
-                        f"scene {scene['id']}: edge TTS failed, fell back to macOS {MACOS_FALLBACK_VOICE}: {edge_exc}"
-                    )
-                    _tts_macos(narration, out_path, voice=MACOS_FALLBACK_VOICE, rate=rate, tempo=tempo)
-        else:
-            raise RenderError(f"unsupported TTS provider: {tts}")
-    except PaidAPIApprovalRequired:
-        raise
-    except RenderError as exc:
-        seconds = max(hint, estimate_narration_seconds(narration), 2.0)
-        _silence(out_path, seconds)
-        warnings.append(f"scene {scene['id']}: TTS failed, used caption-only fallback: {exc}")
+    chain = _voice_chain(tts, voice, edge_allowed)
+    failures: list[str] = []
+    for provider, provider_voice in chain:
+        try:
+            if provider == "openai":
+                _tts_openai(narration, out_path, voice=provider_voice, approval=approval, max_usd=max_usd, tempo=tempo)
+            elif provider == "edge":
+                attempts = 1 if voice_health is not None and provider in voice_health else EDGE_TTS_ATTEMPTS
+                _tts_edge(narration, out_path, voice=provider_voice, rate=rate, tempo=tempo, attempts=attempts)
+            else:
+                _tts_macos(narration, out_path, voice=provider_voice, rate=rate, tempo=tempo)
+            _require_audible_audio(out_path)
+        except PaidAPIApprovalRequired:
+            raise
+        except RenderError as exc:
+            failures.append(f"{provider} {provider_voice}: {_short_reason(exc)}")
+            if voice_health is not None:
+                voice_health[provider] = failures[-1]
+            continue
+        if voice_health is not None:
+            voice_health.pop(provider, None)
+        if failures:
+            requested = " ".join(chain[0])
+            warnings.append(
+                _voice_fallback_warning(scene["id"], requested, f"{provider} {provider_voice}", "; ".join(failures))
+            )
+        seconds = max(_duration(out_path) + 0.45, hint, 2.0)
         return seconds, warnings
-    seconds = max(_duration(out_path) + 0.45, hint, 2.0)
-    return seconds, warnings
+    raise RenderError(f"scene {scene['id']}: narration unavailable: {'; '.join(failures)}")
+
+
+# A failing voice degrades instead of losing the release, and the release says so (owner
+# 2026-12-03: publish with the backup voice and tell him in Telegram). The warning is the
+# record: it is stored with the scene in the resume checkpoint and lands in run.json.
+VOICE_FALLBACK_RE = re.compile(
+    r"^scene (?P<scene>\S+): voice fallback (?P<requested>[^:>]+?) -> (?P<used>[^:>]+?): (?P<reason>.*)$", re.S
+)
+
+
+def _voice_chain(tts: str, voice: str, edge_allowed: bool) -> list[tuple[str, str]]:
+    """The requested voice first, then the backups. edge is skipped when its export is not allowed."""
+    if tts == "openai":
+        chain = [("openai", voice)]
+        if edge_allowed:
+            chain.append(("edge", EDGE_TTS_DEFAULT_VOICE))
+    elif tts == "edge":
+        chain = [("edge", voice)]
+    elif tts == "macos":
+        return [("macos", voice)]
+    else:
+        raise RenderError(f"unsupported TTS provider: {tts}")
+    chain.append(("macos", MACOS_FALLBACK_VOICE))
+    return chain
+
+
+def _short_reason(exc: BaseException, limit: int = 240) -> str:
+    text = re.sub(r"\s+", " ", str(exc)).strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _voice_fallback_warning(scene_id: str, requested: str, used: str, reason: str) -> str:
+    return f"scene {scene_id}: voice fallback {requested} -> {used}: {reason}"
+
+
+def voice_fallbacks(warnings: Iterable[Any]) -> list[dict[str, str]]:
+    """The scenes spoken by a backup voice, parsed from render warnings."""
+    found = []
+    for warning in warnings:
+        match = VOICE_FALLBACK_RE.match(str(warning))
+        if match:
+            found.append({key: match.group(key) for key in ("scene", "requested", "used", "reason")})
+    return found
+
+
+def _narration_failed(warnings: Iterable[Any]) -> bool:
+    """True when a scene has no narration at all; a backup voice is not a failure."""
+    for warning in warnings:
+        text = str(warning)
+        if VOICE_FALLBACK_RE.match(text):
+            continue
+        if "caption-only" in text.lower() or "tts failed" in text.lower():
+            return True
+    return False
+
+
+def _voice_label(label: str) -> str:
+    provider, _, voice = label.partition(" ")
+    names = {"openai": "OpenAI", "edge": "Microsoft (edge)", "macos": "macOS"}
+    return f"{names.get(provider, provider)} {voice}".strip()
+
+
+def voice_degradation_notice(run_meta: dict[str, Any]) -> str | None:
+    """One Russian line for Boris when any scene used a backup voice, else None."""
+    fallbacks = run_meta.get("voice_fallbacks")
+    if fallbacks is None:
+        fallbacks = voice_fallbacks(run_meta.get("warnings", []))
+    if not fallbacks:
+        return None
+    total = run_meta.get("scene_count") or len({item["scene"] for item in fallbacks})
+    groups: dict[tuple[str, str], int] = {}
+    for item in fallbacks:
+        key = (item["requested"], item["used"])
+        groups[key] = groups.get(key, 0) + 1
+    parts = [
+        f"{count} из {total} сцен — {_voice_label(used)} вместо {_voice_label(requested)}"
+        for (requested, used), count in groups.items()
+    ]
+    reason = _short_reason(fallbacks[0]["reason"], 160)
+    return f"⚠️ Озвучка частично запасным голосом: {'; '.join(parts)}. Причина: {reason}"
+
+
+def notify_voice_degradation(run_dir: Path, run_meta: dict[str, Any]) -> str:
+    """Tell Boris once when a finished render used a backup voice; never fails the render.
+
+    Owner 2026-12-03: publish with the backup voice and tell him. Neither schedule sends the
+    video itself to Telegram, so the renderer tells him, not an agent that may forget."""
+    notice = voice_degradation_notice(run_meta)
+    if not notice:
+        return "not-needed"
+    marker = run_dir / "render" / "voice-notice.json"
+    if marker.is_file():
+        return "already-sent"
+    label = "Bamberg News" if str(run_meta.get("profile", "")).startswith("bamberg") else "Butler News"
+    text = f"[{label}] {run_meta.get('episode_id', run_dir.name)}: {notice}"
+    try:
+        sent = subprocess.run([str(OWNER_NOTIFY), text], capture_output=True, text=True, check=False, timeout=120,
+                              env={**os.environ, "BUTLER_NOTIFY_ACCOUNT": "butler", "BUTLER_NOTIFY_PREFIX": ""})
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"failed: {type(exc).__name__}"
+    if sent.returncode != 0:
+        return f"failed: notifier exit {sent.returncode}"
+    _atomic_write_json(marker, {"sent_at": _now_iso(), "text": text})
+    return "sent"
 
 
 def _kenburns_clip(image: Path, out_path: Path, *, width: int, height: int, fps: int) -> Path:
@@ -2979,7 +3186,7 @@ def _render_windowed_scene(
             "-map",
             "2:a:0",
             "-af",
-            "loudnorm=I=-16:TP=-1:LRA=11",
+            SCENE_AUDIO_FILTER,
             "-c:v",
             "libx264",
             "-preset",
@@ -3056,7 +3263,7 @@ def _render_static_scene(
             "-vf",
             vf,
             "-af",
-            "loudnorm=I=-16:TP=-1:LRA=11",
+            SCENE_AUDIO_FILTER,
             "-c:v",
             "libx264",
             "-preset",
@@ -3125,7 +3332,7 @@ def _render_video_scene(
             "-map",
             "2:a:0",
             "-af",
-            "loudnorm=I=-16:TP=-1:LRA=11",
+            SCENE_AUDIO_FILTER,
             "-c:v",
             "libx264",
             "-preset",
@@ -3196,7 +3403,7 @@ def _write_credits(episode: dict[str, Any], out_path: Path) -> None:
 
 
 def _concat_scenes(scene_paths: list[Path], out_path: Path) -> None:
-    concat_file = out_path.parent / "concat.txt"
+    concat_file = out_path.with_suffix(".concat.txt")
     # Paths are generated under the run directory and contain no user-supplied
     # quoting. Still escape single quotes for concat-demuxer correctness.
     lines = ["file '" + str(path).replace("'", "'\\''") + "'" for path in scene_paths]
@@ -3212,15 +3419,55 @@ def _concat_scenes(scene_paths: list[Path], out_path: Path) -> None:
             "0",
             "-i",
             str(concat_file),
-            "-c",
+            "-c:v",
             "copy",
+            "-af",
+            CONCAT_AUDIO_FILTER,
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
             "-movflags",
             "+faststart",
             str(temp_out),
         ],
-        timeout=600,
+        timeout=900,
     )
+    _check_audio_timeline(temp_out)
     os.replace(temp_out, out_path)
+
+
+def _check_audio_timeline(path: Path) -> None:
+    """Refuse an episode whose audio packets do not tile the timeline (see SCENE_AUDIO_FILTER)."""
+    result = _run(
+        [
+            FFPROBE,
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "packet=pts_time,duration_time",
+            "-of",
+            "csv=p=0",
+            str(path),
+        ]
+    )
+    for line in result.stdout.splitlines():
+        fields = line.strip().strip(",").split(",")
+        try:
+            pts, packet = float(fields[0]), float(fields[1])
+        except (IndexError, ValueError):
+            continue
+        if packet > AUDIO_PACKET_SECONDS * 1.5:
+            raise RenderError(
+                f"audio packet at {pts:.2f}s lasts {packet:.3f}s: a scene's audio ended before its video, "
+                f"the player would drop sound from the third minute on"
+            )
 
 
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
@@ -3306,6 +3553,146 @@ def _safe_clear_run_dir(run_dir: Path, episode_id: str, episode_sha256: str) -> 
         _remove(path)
 
 
+
+def _prune_completed_runs(current_run: Path, *, keep: int = 3) -> None:
+    """Remove older completed runs under the configured root, preserving coverage metadata."""
+    root = RUNS_ROOT.expanduser().resolve()
+    if current_run.parent != root or not root.is_dir():
+        return
+    # Serialize pruning across renderers. Per-run locks protect active renders.
+    with (root / ".retention.lock").open("a+", encoding="utf-8") as retention_lock:
+        fcntl.flock(retention_lock.fileno(), fcntl.LOCK_EX)
+        candidates = []
+        for path in root.iterdir():
+            if path.is_symlink() or not path.is_dir():
+                continue
+            try:
+                success = path / "SUCCESS"
+                episode = _read_json_object(path / "episode.json", "episode.json")
+                run = _read_json_object(path / "run.json", "run.json")
+                if not success.is_file() or not episode.get("episode_id") or run.get("episode_id") != episode["episode_id"]:
+                    continue
+                _assert_run_identity(path, episode["episode_id"], _episode_digest(episode))
+                candidates.append((success.stat().st_mtime_ns, path.name, path))
+            except (OSError, NewsVideoError):
+                continue
+        candidates.sort(reverse=True)
+        for _, _, path in candidates[keep:]:
+            if path == current_run:
+                continue
+            lock_path = root / f".{path.name}.lock"
+            with lock_path.open("a+", encoding="utf-8") as run_lock:
+                try:
+                    fcntl.flock(run_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                # Keep lightweight episode metadata for the research deduplication window.
+                archive = root / ".coverage-history"
+                if archive.is_symlink():
+                    raise RenderError(f"refusing symlinked coverage archive: {archive}")
+                archive.mkdir(exist_ok=True)
+                shutil.copy2(path / "episode.json", archive / f"{path.name}.json")
+                shutil.rmtree(path)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _media_valid(path: Path, kinds: set[str], expected_sha: str | None = None) -> bool:
+    try:
+        if not path.is_file() or (expected_sha and _file_sha256(path) != expected_sha):
+            return False
+        info = probe_media(path)
+        if not kinds.issubset({s.get("codec_type") for s in info.get("streams", [])}):
+            return False
+        if _duration(path) <= 0:
+            return False
+        command = [FFMPEG, "-v", "error", "-xerror", "-i", str(path)]
+        for kind in sorted(kinds):
+            command += ["-map", "0:v:0" if kind == "video" else "0:a:0"]
+        _run(command + ["-f", "null", "-"], timeout=1800)
+        return True
+    except (OSError, NewsVideoError):
+        return False
+
+
+def _resume_signature(episode: dict[str, Any], episode_dir: Path, run_dir: Path,
+                      tts: str, voice: str, rate: int, edge_allowed: bool) -> dict[str, Any]:
+    # Fingerprint local input assets named in the episode, including absent assets,
+    # and optional Veo clips. Do not store their contents in the checkpoint.
+    assets: dict[str, str] = {}
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            for v in value.values():
+                visit(v)
+        elif isinstance(value, list):
+            for v in value:
+                visit(v)
+        elif isinstance(value, str) and len(value) < 1024 and "\n" not in value:
+            candidate = episode_dir / value
+            try:
+                if candidate.is_file():
+                    assets[str(candidate.resolve())] = _file_sha256(candidate)
+            except OSError:
+                pass
+    visit(episode)
+    veo = run_dir / "assets" / "veo"
+    if veo.is_dir():
+        for path in sorted(veo.glob("*.mp4")):
+            assets[str(path.resolve())] = _file_sha256(path)
+    return {"episode": _episode_digest(episode), "tts": tts, "voice": voice,
+            "rate": rate, "edge_allowed": edge_allowed, "assets": assets,
+            "renderer": _file_sha256(Path(__file__)),
+            "tools": {name: _file_sha256(Path(path)) if Path(path).is_file() else None
+                      for name, path in (("ffmpeg", FFMPEG), ("ffprobe", FFPROBE),
+                                         ("say", SAY), ("font", FONT_REGULAR),
+                                         ("font_bold", FONT_BOLD))},
+            "pillow": getattr(Image, "__version__", None)}
+
+
+def _checkpoint_path(run_dir: Path, value: Any) -> Path | None:
+    if not isinstance(value, str):
+        return None
+    path = (run_dir / value).resolve()
+    return path if path.is_relative_to(run_dir) else None
+
+
+def _checkpoint_media(run_dir: Path, entry: dict[str, Any], kind: str) -> Path | None:
+    path = _checkpoint_path(run_dir, entry.get(kind))
+    sha = entry.get(kind + "_sha256")
+    kinds = {"audio"} if kind == "audio" else {"audio", "video"}
+    return path if path and isinstance(sha, str) and _media_valid(path, kinds, sha) else None
+
+
+def _verify_final(run_dir: Path, result: dict[str, Any]) -> None:
+    video = run_dir / "render" / "episode.mp4"
+    checksum = run_dir / "render" / "episode.sha256"
+    sha = result.get("sha256")
+    if not isinstance(sha, str) or not _media_valid(video, {"audio", "video"}, sha):
+        raise RenderError("final MP4 is missing, corrupt, or has no audio/video stream")
+    if not checksum.is_file() or checksum.read_text(encoding="utf-8").strip() != f"{sha}  episode.mp4":
+        raise RenderError("final MP4 checksum file is missing or inconsistent")
+    info = probe_media(video)
+    streams = {s.get("codec_type"): s for s in info.get("streams", [])}
+    try:
+        video_duration = float(streams["video"]["duration"])
+        audio_duration = float(streams["audio"]["duration"])
+    except (KeyError, ValueError, TypeError) as exc:
+        raise RenderError("final audio/video duration unavailable") from exc
+    if not math.isfinite(audio_duration) or audio_duration < video_duration - 0.15:
+        raise RenderError("final audio ends before video")
+    _check_audio_timeline(video)
+    if result.get("tts_provider") != "none":
+        if _narration_failed(result.get("warnings", [])):
+            raise RenderError("narration failed in a scene; refusing final video")
+        _require_audible_audio(video)
+
+
 def _load_completed_run(run_dir: Path, episode: dict[str, Any], episode_sha256: str) -> dict[str, Any]:
     final_video = run_dir / "render" / "episode.mp4"
     run_path = run_dir / "run.json"
@@ -3326,6 +3713,7 @@ def _load_completed_run(run_dir: Path, episode: dict[str, Any], episode_sha256: 
     actual_video_sha = hashlib.sha256(final_video.read_bytes()).hexdigest()
     if result.get("sha256") != actual_video_sha:
         raise RenderError("completed video checksum does not match run.json")
+    _verify_final(run_dir, result)
     return result
 
 
@@ -3357,17 +3745,40 @@ def render_episode(
                 max_usd=max_usd,
                 estimate_usd=tts_estimate,
             )
+    tts, voice, edge_allowed, export_warnings = authorize_narration_export(tts, voice, episode)
+    warnings.extend(export_warnings)
     episode_sha256 = _episode_digest(episode)
-    run_dir = Path(output_dir).expanduser().resolve() if output_dir else (RUNS_ROOT / episode["episode_id"]).resolve()
+    run_dir = resolve_run_dir(episode, output_dir)
     success_file = run_dir / "SUCCESS"
     final_video = run_dir / "render" / "episode.mp4"
     with _locked_run_dir(run_dir):
         if success_file.is_file() and not overwrite:
-            return _load_completed_run(run_dir, episode, episode_sha256)
+            result = _load_completed_run(run_dir, episode, episode_sha256)
+            checkpoint_file = run_dir / "render" / "resume.json"
+            if not checkpoint_file.is_file():
+                raise RenderError("completed legacy run has no render parameter provenance")
+            signature = _resume_signature(episode, resolved_episode_path.parent, run_dir, tts, voice, rate, edge_allowed)
+            if _read_json_object(checkpoint_file, "resume checkpoint").get("signature") != signature:
+                raise RenderError("resume inputs or render parameters changed; use a new output directory")
+            return result
         if run_dir.exists() and overwrite:
             _safe_clear_run_dir(run_dir, episode["episode_id"], episode_sha256)
         elif run_dir.exists() and any(run_dir.iterdir()):
             _assert_run_identity(run_dir, episode["episode_id"], episode_sha256)
+
+        checkpoint_file = run_dir / "render" / "resume.json"
+        signature = _resume_signature(episode, resolved_episode_path.parent, run_dir, tts, voice, rate, edge_allowed)
+        if checkpoint_file.exists():
+            checkpoint = _read_json_object(checkpoint_file, "resume checkpoint")
+            if checkpoint.get("signature") != signature:
+                raise RenderError("resume inputs or render parameters changed; use a new output directory")
+        else:
+            # Old incomplete runs have no provenance for provider, settings or inputs.
+            if run_dir.exists() and (run_dir / "render" / "scenes").exists() and any((run_dir / "render" / "scenes").iterdir()):
+                raise RenderError("legacy incomplete run has no resume provenance; use a new output directory")
+            checkpoint = {"signature": signature, "scenes": {}}
+            checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_json(checkpoint_file, checkpoint)
 
         cards_dir = run_dir / "assets" / "cards"
         audio_dir = run_dir / "assets" / "audio"
@@ -3391,20 +3802,48 @@ def render_episode(
         timeline: list[dict[str, Any]] = []
         scene_videos: list[Path] = []
         cursor = 0.0
+        voice_health: dict[str, str] = {}
         for scene in episode["scenes"]:
             scene_id = scene["id"]
-            audio_path = audio_dir / f"{scene_id}.wav"
-            duration, audio_warnings = make_scene_audio(
-                scene,
-                audio_path,
-                tts=tts,
-                voice=voice,
-                rate=rate,
-                approval=paid_api_approval,
-                max_usd=max_usd,
-                tempo=tempo,
-            )
-            warnings.extend(audio_warnings)
+            saved = checkpoint["scenes"].get(scene_id, {})
+            audio_path = _checkpoint_media(run_dir, saved, "audio")
+            scene_video = _checkpoint_media(run_dir, saved, "video") if audio_path else None
+            if audio_path and tts != "none" and scene.get("narration", "").strip():
+                _require_audible_audio(audio_path)
+            duration = saved.get("duration")
+            if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+                audio_path = scene_video = None
+            if scene_video:
+                entry = {"scene_id": scene_id, "start": round(cursor, 3),
+                         "end": round(cursor + duration, 3), "duration": round(duration, 3),
+                         "narration": _display_narration(scene.get("narration", "")),
+                         "video": str(scene_video.relative_to(run_dir))}
+                timeline.append(entry)
+                cursor += duration
+                scene_videos.append(scene_video)
+                warnings.extend(saved.get("warnings", []))
+                continue
+            # Each attempt has new paths: failed/incomplete artifacts remain available.
+            attempt = run_dir / "render" / "attempts" / f"{scene_id}-{uuid.uuid4().hex}"
+            attempt.mkdir(parents=True)
+            if not audio_path:
+                audio_path = attempt / "audio.wav"
+                duration, audio_warnings = make_scene_audio(
+                    scene, audio_path, tts=tts, voice=voice, rate=rate,
+                    approval=paid_api_approval, max_usd=max_usd, tempo=tempo,
+                    edge_allowed=edge_allowed, voice_health=voice_health,
+                )
+                if tts != "none" and scene.get("narration", "").strip() and any("caption-only" in w for w in audio_warnings):
+                    raise RenderError(f"scene {scene_id}: narration unavailable; refusing silent fallback")
+                if not _media_valid(audio_path, {"audio"}):
+                    raise RenderError(f"scene {scene_id}: invalid audio")
+                saved = {"audio": str(audio_path.relative_to(run_dir)),
+                         "audio_sha256": _file_sha256(audio_path), "duration": duration,
+                         "warnings": audio_warnings}
+                checkpoint["scenes"][scene_id] = saved
+                _atomic_write_json(checkpoint_file, checkpoint)
+            warnings.extend(saved.get("warnings", []))
+            warning_start = len(warnings)
             visual = scene.get("visual") or {}
             window: tuple[int, int, int, int] | None = None
             fit = "cover"
@@ -3426,7 +3865,7 @@ def render_episode(
                 if stills:
                     clip = _media_window_clip(
                         stills,
-                        run_dir / "assets" / "broll" / f"{scene_id}.mp4",
+                        attempt / "broll.mp4",
                         width=clip_width,
                         height=clip_height,
                         fps=fps,
@@ -3436,12 +3875,12 @@ def render_episode(
             elif clip and clip.suffix.lower() in IMAGE_SUFFIXES:
                 clip = _kenburns_clip(
                     clip,
-                    run_dir / "assets" / "broll" / f"{scene_id}.mp4",
+                    attempt / "broll.mp4",
                     width=width,
                     height=height,
                     fps=fps,
                 )
-            card_path = cards_dir / f"{scene_id}.png"
+            card_path = attempt / "card.png"
             create_scene_card(
                 episode,
                 scene,
@@ -3449,7 +3888,7 @@ def render_episode(
                 out_path=card_path,
                 overlay_only=bool(clip),
             )
-            scene_video = scenes_dir / f"{len(scene_videos):02d}-{scene_id}.mp4"
+            scene_video = attempt / "scene.mp4"
             if clip:
                 try:
                     clip_info = probe_media(clip)
@@ -3546,6 +3985,12 @@ def render_episode(
                         height=height,
                         fps=fps,
                     )
+            if not _media_valid(scene_video, {"video", "audio"}):
+                raise RenderError(f"scene {scene_id}: invalid rendered video or audio")
+            saved.update({"video": str(scene_video.relative_to(run_dir)),
+                          "video_sha256": _file_sha256(scene_video),
+                          "warnings": saved.get("warnings", []) + warnings[warning_start:]})
+            _atomic_write_json(checkpoint_file, checkpoint)
             entry = {
                 "scene_id": scene_id,
                 "start": round(cursor, 3),
@@ -3558,7 +4003,15 @@ def render_episode(
             cursor += duration
             scene_videos.append(scene_video)
 
-        _concat_scenes(scene_videos, final_video)
+        staged_final = run_dir / "render" / f"episode-{uuid.uuid4().hex}.mp4"
+        _concat_scenes(scene_videos, staged_final)
+        if not _media_valid(staged_final, {"video", "audio"}):
+            raise RenderError("final MP4 failed validation")
+        if abs(_duration(staged_final) - cursor) > max(0.5, len(scene_videos) / fps):
+            raise RenderError("final MP4 duration does not match the scene timeline")
+        if final_video.exists():
+            os.replace(final_video, run_dir / "render" / f"previous-episode-{uuid.uuid4().hex}.mp4")
+        os.replace(staged_final, final_video)
         _write_srt(timeline, run_dir / "captions.srt")
         _write_credits(episode, run_dir / "credits.md")
         (run_dir / "render" / "timeline.json").write_text(
@@ -3586,14 +4039,176 @@ def render_episode(
             "duration_seconds": round(_duration(final_video), 3),
             "sha256": sha256,
             "warnings": warnings,
+            "voice_fallbacks": voice_fallbacks(warnings),
+            "scene_count": len(timeline),
             "media": media,
             "tts_provider": tts,
             "voice": voice,
             "estimated_tts_cost_usd": tts_estimate,
         }
-        (run_dir / "run.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        _verify_final(run_dir, result)
+        result["voice_notice"] = notify_voice_degradation(run_dir, result)
+        _atomic_write_json(run_dir / "run.json", result)
         success_file.write_text(_now_iso() + "\n", encoding="utf-8")
         return result
+
+
+def resolve_run_dir(episode: dict[str, Any], output_dir: str | Path | None = None) -> Path:
+    """The run directory a render of this episode writes to."""
+    return Path(output_dir).expanduser().resolve() if output_dir else (RUNS_ROOT / episode["episode_id"]).resolve()
+
+
+# A Butler render takes 15-23 minutes; the worker's shell tool gives up after 10 and the
+# worker's session ended with the render inside it (2026-12-03). A detached render runs in
+# its own session and reports through three files next to the run directory:
+# <run>.render.log (output), <run>.render.pid (who runs it), <run>.render.exit (exit code).
+def _render_side_files(run_dir: Path) -> dict[str, Path]:
+    return {kind: run_dir.with_name(f"{run_dir.name}.render.{kind}") for kind in ("log", "pid", "exit")}
+
+
+def detached_render_argv(argv: list[str]) -> list[str]:
+    """The `render` arguments the detached child runs with: the same, without --detach."""
+    return [arg for arg in argv if arg != "--detach"]
+
+
+def _process_identity(pid: int) -> tuple[str, str] | None:
+    """(start time, state) of a live process, or None when it does not exist."""
+    result = subprocess.run(["/bin/ps", "-o", "lstart=", "-o", "stat=", "-p", str(pid)],
+                            capture_output=True, text=True, check=False)
+    line = result.stdout.strip()
+    if result.returncode != 0 or not line:
+        return None
+    started, _, state = line.rpartition(" ")
+    return started.strip(), state
+
+
+def _read_render_record(path: Path) -> dict[str, Any]:
+    """Who runs the render: our JSON record, or a bare pid an agent wrote with `echo $! > …`
+    (2026-12-03). A bare pid has no start time; it only counts for a process that already ran
+    when the record was written, so a pid reused later is never mistaken for the render."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        written = path.stat().st_mtime
+    except (OSError, ValueError):
+        return {}
+    if isinstance(value, dict) and isinstance(value.get("pid"), int):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return {"pid": value, "written": written}
+    return {}
+
+
+def _is_render_process(record: dict[str, Any]) -> bool:
+    identity = _process_identity(record["pid"])
+    if identity is None or identity[1].startswith("Z"):
+        return False
+    if "written" in record:
+        try:
+            started = time.mktime(time.strptime(" ".join(identity[0].split()), "%a %b %d %H:%M:%S %Y"))
+        except ValueError:
+            return False
+        return started <= record["written"] + 1
+    return record.get("started") in (None, identity[0])
+
+
+def _log_tail(path: Path, lines: int = 30) -> str:
+    try:
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def _render_progress(run_dir: Path) -> dict[str, int]:
+    try:
+        checkpoint = json.loads((run_dir / "render" / "resume.json").read_text(encoding="utf-8"))
+        episode = json.loads((run_dir / "episode.json").read_text(encoding="utf-8"))
+        scenes = checkpoint.get("scenes", {})
+        return {"scenes_total": len(episode.get("scenes", [])),
+                "scenes_voiced": sum(1 for entry in scenes.values() if entry.get("audio")),
+                "scenes_rendered": sum(1 for entry in scenes.values() if entry.get("video"))}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _completed_run_summary(run_dir: Path) -> dict[str, Any]:
+    try:
+        meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    keys = ("status", "episode_id", "video", "credits", "run_dir", "duration_seconds", "tts_provider", "voice",
+            "voice_fallbacks", "warnings")
+    return {key: meta[key] for key in keys if key in meta}
+
+
+def render_status(run_dir: str | Path) -> dict[str, Any]:
+    """running | rendered | failed | interrupted | not-started, for a render started with --detach."""
+    run_dir = Path(run_dir).expanduser().resolve()
+    files = _render_side_files(run_dir)
+    info: dict[str, Any] = {"run_dir": str(run_dir), "log": str(files["log"])}
+    record = _read_render_record(files["pid"])
+    if record:
+        info["pid"] = record["pid"]
+        if _is_render_process(record):
+            info.update(status="running", progress=_render_progress(run_dir))
+            return info
+    try:
+        exit_text = files["exit"].read_text(encoding="utf-8").strip() if files["exit"].is_file() else ""
+    except OSError:
+        exit_text = ""
+    succeeded = (run_dir / "SUCCESS").is_file()
+    if exit_text:
+        code = int(exit_text) if re.fullmatch(r"-?\d+", exit_text) else -1
+        info["exit_code"] = code
+        if code == 0 and succeeded:
+            info.update(status="rendered", run=_completed_run_summary(run_dir))
+        else:
+            info.update(status="failed", log_tail=_log_tail(files["log"]))
+        return info
+    if succeeded:
+        # SUCCESS is the renderer's last step, also for a render started without --detach.
+        info.update(status="rendered", run=_completed_run_summary(run_dir))
+        return info
+    if record:
+        # Started, gone, and never wrote its exit code: it was killed.
+        info.update(status="interrupted", log_tail=_log_tail(files["log"]))
+        return info
+    info["status"] = "not-started"
+    return info
+
+
+def start_detached_render(command: list[str], run_dir: str | Path) -> dict[str, Any]:
+    """Start `command` (a foreground render) in its own session; a render already running is left alone."""
+    run_dir = Path(run_dir).expanduser().resolve()
+    current = render_status(run_dir)
+    if current["status"] == "running":
+        return current
+    files = _render_side_files(run_dir)
+    run_dir.parent.mkdir(parents=True, exist_ok=True)
+    files["exit"].unlink(missing_ok=True)
+    with files["log"].open("a", encoding="utf-8") as log:
+        log.write(f"\n=== detached render {_now_iso()}: {shlex.join(command)}\n")
+        log.flush()
+        process = subprocess.Popen(
+            ["/bin/sh", "-c", 'exit_file="$1"; shift; "$@"; echo $? > "$exit_file"', "render",
+             str(files["exit"]), *command],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True, close_fds=True,
+        )
+    identity = _process_identity(process.pid)
+    _atomic_write_json(files["pid"], {"pid": process.pid, "started": identity[0] if identity else None,
+                                      "started_at": _now_iso(), "command": command})
+    return {"status": "started", "pid": process.pid, "run_dir": str(run_dir), "log": str(files["log"])}
+
+
+def wait_for_render(run_dir: str | Path, *, timeout: float, poll: float = 5.0) -> dict[str, Any]:
+    """Wait at most `timeout` seconds; returns the status, still `running` when the time is up."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        status = render_status(run_dir)
+        remaining = deadline - time.monotonic()
+        if status["status"] != "running" or remaining <= 0:
+            return status
+        time.sleep(max(0.05, min(poll, remaining)))
 
 
 def is_quiet_hours(
@@ -3633,10 +4248,11 @@ def covered_research(days: int = 14, *, runs_root: Path | None = None, now: dt.d
     covered: set[str] = set()
     if not root.is_dir():
         return []
-    for run_dir in root.iterdir():
-        episode_path = run_dir / "episode.json"
-        if not run_dir.is_dir() or not episode_path.is_file():
-            continue
+    episode_paths = [run_dir / "episode.json" for run_dir in root.iterdir() if run_dir.is_dir() and not run_dir.is_symlink()]
+    archive = root / ".coverage-history"
+    if archive.is_dir() and not archive.is_symlink():
+        episode_paths.extend(archive.glob("*.json"))
+    for episode_path in episode_paths:
         try:
             modified = dt.datetime.fromtimestamp(episode_path.stat().st_mtime, tz=dt.timezone.utc)
             if modified < cutoff:
@@ -3699,6 +4315,7 @@ def publish_run(
     episode, _ = load_episode(episode_json)
     validate_episode(episode, episode_path=episode_json, strict=True)
     render_meta = json.loads(run_json.read_text(encoding="utf-8"))
+    _verify_final(resolved, render_meta)
     if render_meta.get("episode_id") != episode.get("episode_id"):
         raise ValidationError("run.json episode_id does not match episode.json")
     if render_meta.get("episode_sha256") != _episode_digest(episode):
@@ -3746,10 +4363,12 @@ def publish_run(
         raise ValidationError("publish summary contains forbidden control characters")
     if len(message_summary) > 500:
         message_summary = message_summary[:497].rstrip() + "…"
+    voice_notice = voice_degradation_notice(render_meta)
     video_message = (
         f"🎬 {message_summary}\n"
         f"{factual_scenes} сюжетов · {source_count} источников · episode {episode['episode_id']}\n"
         "Озвучка создана системным/AI-синтезатором. Источники и ограничения — следующим файлом."
+        + (f"\n{voice_notice}" if voice_notice else "")
     )
     credits_message = f"📎 Источники и ограничения · {episode['episode_id']}"
     staging_dir = OPENCLAW_MEDIA_STAGING / episode["episode_id"]
@@ -3805,6 +4424,8 @@ def publish_run(
         }
 
     receipt.update({"approval_reference": approval_text, "updated_at": _now_iso()})
+    if voice_notice:
+        receipt["voice_notice"] = voice_notice
     if quiet_now and allow_quiet_hours:
         receipt["quiet_hours_bypassed"] = True
     if receipt.get("status") not in {"video-sent", "published"}:
@@ -3923,7 +4544,7 @@ def generate_veo_assets(
     from google import genai
     from google.genai import types
 
-    run_dir = Path(output_dir).expanduser().resolve() if output_dir else (RUNS_ROOT / episode["episode_id"]).resolve()
+    run_dir = resolve_run_dir(episode, output_dir)
     with _locked_run_dir(run_dir):
         if run_dir.exists() and any(run_dir.iterdir()):
             _assert_run_identity(run_dir, episode["episode_id"], _episode_digest(episode))

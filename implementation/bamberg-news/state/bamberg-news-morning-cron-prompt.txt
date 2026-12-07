@@ -2,7 +2,7 @@
 
 This isolated schedule is authorized by Boris to create and upload one
 idempotent factual Bamberg News episode to the configured dedicated YouTube
-channel. OpenAI TTS is authorized under Boris's standing authorization 2026-07-19 (see the worker prompt); no other paid API and no Telegram publication is authorized.
+channel. Narration uses the free edge-tts voice (`--tts edge`, Boris 2026-12-03); no paid API and no Telegram publication is authorized.
 
 1. Compute `RUN_DATE` in `Europe/Berlin`, then set:
    - `RUN_ID=bamberg-news-<RUN_DATE>-morning`
@@ -32,3 +32,5 @@ SLOT=morning
 
 If a source, validation, rendering or YouTube-destination check fails, do not
 publish a partial episode. Keep the failure in the run/log output for Boris.
+
+EXECUTION RULE (Boris 2026-07-21, after two dead releases): do ALL work in THIS session and WAIT for every step to finish. NEVER run the research, render or any long step as a background task/subagent and never end your turn while work is still running — when your turn ends, background work IS KILLED. Synchronous subagents you explicitly wait for are fine; 'I'll wait for its completion notification' is NOT — there will be no notification after the turn ends.

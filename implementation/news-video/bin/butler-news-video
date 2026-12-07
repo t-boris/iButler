@@ -12,9 +12,8 @@ WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")
 # Works both in the live workspace and in the repository overlay/test tree.
 LOCAL_ROOT = Path(__file__).resolve().parents[1]
 for root in (WORKSPACE, LOCAL_ROOT):
-    if (root / "lib" / "news_video.py").is_file():
+    if (root / "lib").is_dir() and str(root) not in sys.path:
         sys.path.insert(0, str(root))
-        break
 
 from lib import news_video  # noqa: E402
 
@@ -61,7 +60,28 @@ def _build_parser() -> argparse.ArgumentParser:
     render.add_argument("--overwrite", action="store_true")
     render.add_argument("--approve-paid-api", help="approval reference required for paid TTS")
     render.add_argument("--max-usd", type=float, help="hard authorization cap for paid stages")
+    render.add_argument(
+        "--detach",
+        action="store_true",
+        help=(
+            "validate, start the same render in its own session and return at once; "
+            "follow it with `wait <run-dir>` (a render takes 15-25 min, longer than an agent's shell call)"
+        ),
+    )
     render.set_defaults(handler=_render)
+
+    wait = sub.add_parser(
+        "wait",
+        help="wait for a --detach render: exit 0 rendered, 9 still running (call again), 5 failed/interrupted",
+    )
+    wait.add_argument("run_dir")
+    wait.add_argument(
+        "--timeout",
+        type=float,
+        default=110,
+        help="seconds to wait before returning 'running'; default 110, inside a 2-minute shell call",
+    )
+    wait.set_defaults(handler=_wait)
 
     publish = sub.add_parser("publish", help="idempotently deliver a completed run and credits to Boris on Telegram")
     publish.add_argument("run_dir")
@@ -129,6 +149,13 @@ def _validate(args: argparse.Namespace) -> int:
 
 
 def _render(args: argparse.Namespace) -> int:
+    if args.detach:
+        episode, path = news_video.load_episode(args.episode)
+        news_video.validate_episode(episode, episode_path=path, strict=True)
+        run_dir = news_video.resolve_run_dir(episode, args.output_dir)
+        command = [sys.executable, str(Path(__file__).resolve()), *news_video.detached_render_argv(sys.argv[1:])]
+        _dump(news_video.start_detached_render(command, run_dir))
+        return 0
     voice = args.voice or news_video.DEFAULT_TTS_VOICES.get(args.tts)
     result = news_video.render_episode(
         args.episode,
@@ -142,6 +169,15 @@ def _render(args: argparse.Namespace) -> int:
     )
     _dump(result)
     return 0
+
+
+WAIT_EXIT_CODES = {"rendered": 0, "running": 9, "failed": 5, "interrupted": 5, "not-started": 4}
+
+
+def _wait(args: argparse.Namespace) -> int:
+    result = news_video.wait_for_render(args.run_dir, timeout=args.timeout)
+    _dump(result)
+    return WAIT_EXIT_CODES[result["status"]]
 
 
 def _publish(args: argparse.Namespace) -> int:

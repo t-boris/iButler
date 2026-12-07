@@ -201,5 +201,189 @@ class MailLibraryTest(unittest.TestCase):
         self.assertIn("Mail.app не получал почту", result["digest"])
 
 
+class MailSandboxProxyTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="butler-mail-sb-"))
+        require_files(INSTALLED / "lib/mail.py")
+        source = substitute((INSTALLED / "lib/mail.py").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+                            f'WORKSPACE = Path("{self.root}")')
+        path = self.root / "mail_sandbox_test.py"
+        path.write_text(source)
+        spec = importlib.util.spec_from_file_location("mail_sandbox_test", path)
+        self.mail = importlib.util.module_from_spec(spec)
+        sys.modules["mail_sandbox_test"] = self.mail
+        spec.loader.exec_module(self.mail)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _fake_core(self, handler):
+        class CoreUnavailable(ConnectionError):
+            pass
+
+        class CoreError(RuntimeError):
+            def __init__(self, code, message):
+                super().__init__(f"{code}: {message}")
+                self.code, self.message = code, message
+
+        class FakeClient:
+            def call(self, method, _socket_timeout=None, **params):
+                return handler(method, params)
+
+        return type("FakeCore", (), {"Client": FakeClient, "CoreUnavailable": CoreUnavailable, "CoreError": CoreError})
+
+    def test_seatbelt_apple_events_error_is_classified_as_unavailable(self):
+        from unittest import mock
+        stderr = ("2026-11-20 02:53:04.456 osascript[69992:5063478] Connection Invalid error for service "
+                  "com.apple.hiservices-xpcservice.\n"
+                  "2026-11-20 02:53:04.457 osascript[69992:5063473] Error received in message reply handler: Connection invalid\n"
+                  "57:65: execution error: The variable accounts is not defined. (-2753)\n")
+        fake_done = mock.Mock(returncode=1, stdout="", stderr=stderr)
+        with mock.patch.object(self.mail.subprocess, "run", return_value=fake_done):
+            with self.assertRaises(self.mail.MailAppUnavailable):
+                self.mail._run_script('tell application "Mail" to count of accounts')
+
+    def test_seatbelt_env_routes_all_mail_operations_through_core_and_direct_prevents_recursion(self):
+        import os
+        from unittest import mock
+        calls = []
+
+        def handle(method, params):
+            self.assertEqual(method, "mail.query")
+            calls.append(params)
+            action = params["action"]
+            if action == "running":
+                return {"result": {"mail_running": True}}
+            if action == "status":
+                return {"result": {"mail_running": True, "last_reading": None, "newest_message_age_h": None, "messages_considered": 0}}
+            if action == "folders":
+                return {"result": [{"name": "a@example.com", "inbox": "INBOX", "user": "a"}]}
+            if action == "list_messages":
+                return {"result": [{"account": params["account"], "mailbox": params["mailbox"], "mail_id": 1,
+                                    "message_id": "<1>", "sender": "x@y", "subject": "hi", "received": 10.0, "unread": True}]}
+            if action == "headers":
+                return {"result": {"hours": params["hours"], "folders": 1, "messages": [], "errors": []}}
+            if action == "unread":
+                return {"result": {"accounts_checked": ["a@example.com"], "folders_checked": 1, "unread_entries": 1,
+                                   "folders_with_unread": [{"account": "a@example.com", "mailbox": "INBOX", "unread": 1}],
+                                   "errors": []}}
+            if action == "mark_read":
+                return {"result": {"accounts_checked": ["a@example.com"], "folders_checked": 1, "unread_before": 1,
+                                   "marked_read": 1, "remaining_unread": 0, "errors": [], "per_folder": []}}
+            if action == "scan":
+                return {"result": {"reading": "rd-proxy", "slot": params["slot"], "total": 1, "new": 1,
+                                   "important": 0, "needs_reply": 0, "digest": "", "stale_hours": 0.1, "offers": []}}
+            if action == "read_body":
+                return {"result": "body-via-core"}
+            if action == "open_reply":
+                return {"result": {"outgoing_id": 42}}
+            if action == "capture_outgoing":
+                return {"result": {"outgoing_id": 42, "subject": "Re: hi", "sender": "a@example.com",
+                                   "to": ["x@y"], "cc": [], "content": "ok"}}
+            if action == "find_sent":
+                return {"result": None}
+            raise AssertionError(f"unexpected action {action}")
+
+        with mock.patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}, clear=False), \
+             mock.patch.object(self.mail, "_core_client", return_value=self._fake_core(handle)), \
+             mock.patch.object(self.mail.subprocess, "run", side_effect=AssertionError("must not call osascript/pgrep")):
+            os.environ.pop("BUTLER_MAIL_DIRECT", None)
+            self.assertTrue(self.mail.mail_running())
+            self.assertTrue(self.mail.status()["mail_running"])
+            self.assertEqual(len(self.mail.accounts()), 1)
+            self.assertEqual(len(self.mail.list_messages("a@example.com", "INBOX", 0)), 1)
+            self.assertEqual(self.mail.headers(12)["hours"], 12.0)
+            self.assertEqual(self.mail.list_unread(summary_only=True)["unread_entries"], 1)
+            self.assertEqual(self.mail.mark_read(all_accounts=True)["marked_read"], 1)
+            self.assertEqual(self.mail.scan()["reading"], "rd-proxy")
+            self.assertEqual(self.mail.read_body("a@example.com", "INBOX", 1), "body-via-core")
+            self.assertEqual(self.mail.open_reply("a@example.com", "INBOX", 1, "ok")["outgoing_id"], 42)
+            self.assertEqual(self.mail.capture_outgoing(42)["outgoing_id"], 42)
+            self.assertIsNone(self.mail.find_sent("a@example.com", "Re: hi", 1.0))
+
+        self.assertEqual([c["action"] for c in calls], [
+            "running", "status", "folders", "list_messages", "headers", "unread", "mark_read",
+            "scan", "read_body", "open_reply", "capture_outgoing", "find_sent",
+        ])
+
+        # With BUTLER_MAIL_DIRECT=1, _in_sandbox() is False even if CODEX_SANDBOX is inherited.
+        with mock.patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt", "BUTLER_MAIL_DIRECT": "1"}, clear=False):
+            self.assertFalse(self.mail._in_sandbox())
+
+    def test_auto_fallback_to_core_on_xpc_or_pgrep_denial_without_env_var(self):
+        import os
+        from unittest import mock
+        proxied = []
+
+        def handle(method, params):
+            proxied.append(params["action"])
+            if params["action"] == "running":
+                return {"result": {"mail_running": True}}
+            return {"result": [{"name": "a@example.com", "inbox": "INBOX", "user": "a"}]}
+
+        pgrep_denied = mock.Mock(returncode=1, stdout="", stderr="sysmon request failed with error: sysmond service not found\npgrep: Cannot get process list\n")
+        osa_denied = mock.Mock(returncode=1, stdout="", stderr="Connection Invalid error for service com.apple.hiservices-xpcservice.\n57:65: execution error: The variable accounts is not defined. (-2753)\n")
+
+        with mock.patch.dict(os.environ, {}, clear=False), \
+             mock.patch.object(self.mail, "_core_client", return_value=self._fake_core(handle)):
+            os.environ.pop("CODEX_SANDBOX", None)
+            os.environ.pop("BUTLER_MAIL_DIRECT", None)
+            with mock.patch.object(self.mail.subprocess, "run", return_value=pgrep_denied):
+                self.assertTrue(self.mail.mail_running())
+            with mock.patch.object(self.mail.subprocess, "run", return_value=osa_denied):
+                self.assertEqual(len(self.mail.accounts()), 1)
+        self.assertEqual(proxied, ["running", "folders"])
+
+    def test_unread_and_mark_read_direct_parsing_and_verification(self):
+        import os
+        from unittest import mock
+        F, R = self.mail.FIELD, self.mail.RECORD
+        walk_before = f"a@example.com{F}INBOX{F}2{F}{R}a@example.com{F}Archive{F}0{F}{R}a@example.com{F}INBOX{F}2{F}{R}"
+        unread_rows = f"10{F}<m10>{F}Alice <a@x>{F}Hello{F}60{R}11{F}<m11>{F}Bob <b@x>{F}World{F}120{R}"
+        mark_out = f"2{F}0"
+        walk_after = f"a@example.com{F}INBOX{F}0{F}{R}a@example.com{F}Archive{F}0{F}{R}"
+
+        with mock.patch.dict(os.environ, {"BUTLER_MAIL_DIRECT": "1"}, clear=False):
+            with mock.patch.object(self.mail, "_run_script", side_effect=[walk_before, unread_rows]):
+                snap = self.mail.list_unread()
+            self.assertEqual(snap["accounts_checked"], ["a@example.com"])
+            self.assertEqual(snap["folders_checked"], 2)              # duplicate INBOX collapsed
+            self.assertEqual(snap["unread_entries"], 2)
+            self.assertEqual(snap["unique_unread"], 2)
+            self.assertEqual(len(snap["messages"]), 2)
+            self.assertNotIn("body", snap["messages"][0])
+
+            with mock.patch.object(self.mail, "_run_script", side_effect=[walk_before, mark_out, walk_after]):
+                marked = self.mail.mark_read(all_accounts=True)
+            self.assertEqual((marked["unread_before"], marked["marked_read"], marked["remaining_unread"]), (2, 2, 0))
+            self.assertEqual(marked["errors"], [])
+
+            with self.assertRaises(ValueError):
+                self.mail.mark_read()
+
+    def test_sandbox_without_reachable_core_raises_clear_unavailable_error(self):
+        import os
+        from unittest import mock
+
+        class CoreUnavailable(ConnectionError):
+            pass
+
+        class CoreError(RuntimeError):
+            pass
+
+        class DownClient:
+            def call(self, *args, **kwargs):
+                raise CoreUnavailable("socket missing")
+
+        fake_core = type("FakeCore", (), {"Client": DownClient, "CoreUnavailable": CoreUnavailable, "CoreError": CoreError})
+        with mock.patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}, clear=False), \
+             mock.patch.object(self.mail, "_core_client", return_value=fake_core):
+            os.environ.pop("BUTLER_MAIL_DIRECT", None)
+            with self.assertRaises(self.mail.MailAppUnavailable) as caught:
+                self.mail.accounts()
+            self.assertIn("sandbox", str(caught.exception).lower())
+            self.assertIn("butler-core", str(caught.exception).lower())
+
+
 if __name__ == "__main__":
     unittest.main()

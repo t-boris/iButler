@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .adapters.base import Ambiguous, NotDispatched, Rejected
 from .approvals import Approvals, review_code
 from .adapters.gateway import GatewayControl
 from .attention import Attention
@@ -192,6 +193,18 @@ class Core:
                             task=op["task"], operation=op["id"], correlation=op["correlation"])
         elif state == "failed":
             self.diagnostics.raise_alarm("mail:reading", f"mail reading failed: {op['reason']}")
+
+    def mail_query(self, params):
+        """Proxy typed Mail.app operations through the unsandboxed core daemon for sandboxed workers."""
+        adapter = self.adapters.get("mail")
+        if adapter is None:
+            raise OperationError("mail adapter is not installed")
+        try:
+            return {"result": adapter.query(params)}
+        except NotDispatched as error:
+            return {"mail_error": "unavailable", "message": error.detail}
+        except (Rejected, Ambiguous) as error:
+            return {"mail_error": "error", "message": error.detail}
 
     # -- Back Burner nightly research (feature butler-back-burner-researcher) ----------------
 
