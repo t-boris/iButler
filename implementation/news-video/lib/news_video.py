@@ -66,7 +66,7 @@ MACOS_FALLBACK_VOICE = "Milena"
 DEFAULT_TTS_VOICES = {"edge": EDGE_TTS_DEFAULT_VOICE, "macos": MACOS_FALLBACK_VOICE, "openai": "cedar"}
 OPENCLAW = "/opt/homebrew/bin/openclaw"
 # Owner notices (a degraded voice) go through Butler's notifier for both Butler and Bamberg News.
-OWNER_NOTIFY = Path("/Users/boris/.openclaw/workspace-butler/bin/butler-notify")
+OWNER_NOTIFY = DEFAULT_WORKSPACE / "bin" / "butler-notify"
 # The gateway refuses outbound local media from workspace-* directories; only
 # state-level roots such as ~/.openclaw/media are allowed, so publish stages
 # artifacts there before sending.
