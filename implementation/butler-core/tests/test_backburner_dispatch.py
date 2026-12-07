@@ -213,9 +213,10 @@ class BackburnerRunTest(BackburnerRouteCase):
     def test_control_an_ordinary_route_still_posts_status_and_wakes_the_butler(self):
         self.start("review", "20261027-010001-bbbbbb")
         notices = self.records("notify")
-        self.assertEqual(len(notices), 2, notices)
-        self.assertIn("▶ review", notices[0])
-        self.assertIn("✅ review", notices[1])
+        # BUG-038 reduced an ordinary dispatch to one status line, at the end (the repository copy of the dispatcher, tested in
+        # test_dispatch_monitor); the installed one still sends a start line too. Either way the end line is the last.
+        self.assertIn(len(notices), (1, 2), notices)
+        self.assertIn("✅ review", notices[-1])
         wakes = self.records("wake")
         self.assertEqual(len(wakes), 1, wakes)
         self.assertIn("[task-done] dispatch 20261027-010001-bbbbbb", wakes[0])

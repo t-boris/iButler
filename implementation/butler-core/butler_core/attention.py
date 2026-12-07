@@ -4,14 +4,18 @@ Things the core cannot settle by itself used to sit in its database unseen. This
 ``digest`` delivery, sent at most once per local day and never during quiet hours:
 
 * operations that wait for the owner's approval, oldest first, with the commands that answer them (BUG-021);
+* operations whose outcome is unknown and need the owner's check in the external system, with the commands that
+  record it and what the last automatic look found (BUG-039);
 * operations that waited too long and were expired without running (BUG-021);
 * deliveries whose outcome nobody could confirm (they are never resent, see ``delivery``) (BUG-022).
 
-Nothing is sent when nothing needs attention. Waiting approvals are listed every day until answered or expired; expired
-operations and uncertain deliveries are listed until a digest that carried them was delivered.
+Nothing is sent when nothing needs attention. Waiting approvals and unresolved operations are listed every day until
+answered, expired or resolved; expired operations and uncertain deliveries are listed until a digest that carried them
+was delivered.
 """
 from __future__ import annotations
 
+import json
 import datetime as dt
 from zoneinfo import ZoneInfo
 
@@ -69,6 +73,40 @@ class Attention:
         return (f"Ждут вашего подтверждения ({len(rows)}). Без ответа операция не выполняется и через "
                 f"{self.core.approval_expire_days()} дн. будет снята:\n" + "\n".join(lines))
 
+    def unresolved(self, now=None):
+        """Operations whose outcome is unknown, oldest first, with the commands that record the owner's check and the
+        last thing an automatic look found. Their first notice is a single message; this keeps them in front of the owner."""
+        now = self.core.clock() if now is None else now
+        rows = []
+        for row in self.core.store.query("SELECT * FROM operations WHERE state='needs_reconciliation' ORDER BY created_at"):
+            ident = short(row["id"])
+            look = self.core.store.one("SELECT outcome, evidence FROM reconciliations WHERE operation=?"
+                                       " ORDER BY at DESC LIMIT 1", (row["id"],))
+            found = None
+            if look is not None:
+                found = (json.loads(look["evidence"] or "{}") or {}).get("reason") or \
+                    ("эффект не найден" if look["outcome"] == "not_done" else None)
+            rows.append({"operation": row["id"], "kind": row["kind"], "target": row["target"], "persona": row["persona"],
+                         "created_at": row["created_at"], "age_days": int((now - row["created_at"]) // 86400),
+                         "last_check": found,
+                         "done": f"/resolve_{ident}_done <что проверено>",
+                         "not_done": f"/resolve_{ident}_notdone <что проверено>"})
+        return rows
+
+    def _unresolved(self, now, zone):
+        rows = self.unresolved(now)
+        if not rows:
+            return None
+        lines = []
+        for row in rows[:LIST_LIMIT]:
+            age = f"{row['age_days']} дн" if row["age_days"] else "менее суток"
+            check = f" · проверка: {row['last_check'][:PREVIEW]}" if row["last_check"] else ""
+            lines.append(f"• {row['kind']} → {row['target'][:60]} · {age}{check}\n  {row['done']} · {row['not_done']}")
+        if len(rows) > LIST_LIMIT:
+            lines.append(f"…и ещё {len(rows) - LIST_LIMIT} (весь список: butler-core operations --state needs_reconciliation)")
+        return (f"Результат неизвестен ({len(rows)}). Повтор заблокирован, пока вы не проверите во внешней системе, "
+                "что произошло, и не ответите:\n" + "\n".join(lines))
+
     def _expired(self, now, zone):
         rows = self.core.store.query(
             "SELECT kind, COUNT(*) AS n FROM operations WHERE state='cancelled' AND reason LIKE 'expired:%'"
@@ -100,7 +138,7 @@ class Attention:
     def build(self, now=None):
         now = self.core.clock() if now is None else now
         zone = self.core.delivery.rule()["zone"]
-        sections = [text for text in (self._approvals(now, zone), self._expired(now, zone),
+        sections = [text for text in (self._approvals(now, zone), self._unresolved(now, zone), self._expired(now, zone),
                                       self._uncertain(now, zone)) if text]
         return "Требует внимания:\n\n" + "\n\n".join(sections) if sections else None
 

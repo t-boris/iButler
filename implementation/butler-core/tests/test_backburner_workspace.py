@@ -86,11 +86,14 @@ class Env:
         self.vault.mkdir()
         for folder in ("Daily Notes", "Research", "Knowledge"):
             (self.vault / folder).mkdir()
-        origin = 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")'
-        (self.ws / "lib/vault.py").write_text(substitute((INSTALLED / "lib/vault.py").read_text(), origin, f'WORKSPACE = Path("{self.ws}")'))
-        source = substitute(SOURCE.read_text(), origin, f'WORKSPACE = Path("{self.ws}")')
+        origin_legacy = 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")'
+        origin_home = 'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"'
+        vault_text = (INSTALLED / "lib/vault.py").read_text()
+        vault_origin = origin_home if origin_home in vault_text else origin_legacy
+        (self.ws / "lib/vault.py").write_text(substitute(vault_text, vault_origin, f'WORKSPACE = Path("{self.ws}")'))
+        source = substitute(SOURCE.read_text(), origin_home, f'WORKSPACE = Path("{self.ws}")')
         self.socket = self.root / "ambient.sock"                      # nothing listens here unless a test starts a server
-        source = substitute(source, 'AMBIENT_SOCKET = Path("/Users/boris/.local/share/butler-ambient/ambient.sock")',
+        source = substitute(source, 'AMBIENT_SOCKET = Path.home() / ".local" / "share" / "butler-ambient" / "ambient.sock"',
                             f'AMBIENT_SOCKET = Path("{self.socket}")')
         (self.ws / "lib/backburner.py").write_text(source)
         policy = substitute((INSTALLED / "policies/write.yaml").read_text(), "  path: /Users/boris/Documents/KnowledgeDB", f"  path: {self.vault}")

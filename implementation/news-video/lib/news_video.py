@@ -36,7 +36,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 
 SCHEMA_VERSION = "butler.news-video/v1"
-DEFAULT_WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")
+DEFAULT_WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
 RUNS_ROOT = Path(os.environ.get("BUTLER_NEWS_VIDEO_RUNS", DEFAULT_WORKSPACE / "runs" / "news-video"))
 
 FFMPEG = "/opt/homebrew/bin/ffmpeg"
@@ -53,7 +53,7 @@ CONCAT_AUDIO_FILTER = "aresample=async=1:first_pts=0"
 AUDIO_PACKET_SECONDS = 1024 / 48000  # one AAC packet at 48 kHz
 SAY = "/usr/bin/say"
 PYTHON = "/opt/miniconda3/bin/python"
-OPENAI_TTS_CLI = "/Users/boris/.codex/skills/speech/scripts/text_to_speech.py"
+OPENAI_TTS_CLI = str(Path.home() / ".codex" / "skills" / "speech" / "scripts" / "text_to_speech.py")
 
 ALLOWED_TTS_PROVIDERS = {"edge", "macos", "openai", "none"}
 # Free Microsoft neural voices via edge-tts; no API key and no billing involved.
@@ -66,11 +66,11 @@ MACOS_FALLBACK_VOICE = "Milena"
 DEFAULT_TTS_VOICES = {"edge": EDGE_TTS_DEFAULT_VOICE, "macos": MACOS_FALLBACK_VOICE, "openai": "cedar"}
 OPENCLAW = "/opt/homebrew/bin/openclaw"
 # Owner notices (a degraded voice) go through Butler's notifier for both Butler and Bamberg News.
-OWNER_NOTIFY = Path("/Users/boris/.openclaw/workspace-butler/bin/butler-notify")
+OWNER_NOTIFY = DEFAULT_WORKSPACE / "bin" / "butler-notify"
 # The gateway refuses outbound local media from workspace-* directories; only
 # state-level roots such as ~/.openclaw/media are allowed, so publish stages
 # artifacts there before sending.
-OPENCLAW_MEDIA_STAGING = Path("/Users/boris/.openclaw/media/news-video")
+OPENCLAW_MEDIA_STAGING = Path.home() / ".openclaw" / "media" / "news-video"
 BUTLER_TIMEZONE = "America/Chicago"
 
 FONT_REGULAR = "/System/Library/Fonts/Supplemental/Arial.ttf"
@@ -2464,7 +2464,14 @@ def create_scene_card(
     canvas.save(out_path, format="PNG", optimize=True)
 
 
-def _run(command: list[str], *, timeout: int = 600, capture: bool = True) -> subprocess.CompletedProcess[str]:
+def _run(
+    command: list[str],
+    *,
+    timeout: int = 600,
+    capture: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run one command. ``env`` is that command's own environment (a secret it needs, BUG-043); None inherits ours."""
     try:
         return subprocess.run(
             command,
@@ -2473,6 +2480,7 @@ def _run(command: list[str], *, timeout: int = 600, capture: bool = True) -> sub
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
             timeout=timeout,
+            env=env,
         )
     except FileNotFoundError as exc:
         raise RenderError(f"required executable not found: {command[0]}") from exc
@@ -2667,16 +2675,15 @@ def _tts_openai(
         max_usd=max_usd,
         estimate_usd=0.01,
     )
-    if not os.environ.get("OPENAI_API_KEY"):
-        # Dispatch workers strip OPENAI_API_KEY from their env (codex auth
-        # hygiene), so fall back to the same key the whisper transcriber uses.
-        key = _openai_key_from_openclaw_config()
-        if not key:
-            raise RenderError(
-                "no OpenAI API key (env OPENAI_API_KEY or openclaw.json "
-                "skills.entries.openai-whisper-api.apiKey); no paid TTS call was made"
-            )
-        os.environ["OPENAI_API_KEY"] = key
+    # Dispatch workers strip OPENAI_API_KEY from their env (codex auth hygiene), so fall back to the same key the whisper
+    # transcriber uses. The key goes into the speech command's own environment only (BUG-043): setting it in os.environ made
+    # every later child of the renderer (ffmpeg, ffprobe, the notifier) inherit it.
+    key = os.environ.get("OPENAI_API_KEY") or _openai_key_from_openclaw_config()
+    if not key:
+        raise RenderError(
+            "no OpenAI API key (env OPENAI_API_KEY or openclaw.json "
+            "skills.entries.openai-whisper-api.apiKey); no paid TTS call was made"
+        )
     raw = out_path.with_suffix(".openai.wav")
     narration = re.sub(NARRATION_MARKER_RE, "", text).strip()
     if not narration:
@@ -2704,6 +2711,7 @@ def _tts_openai(
             str(raw),
         ],
         timeout=300,
+        env={**os.environ, "OPENAI_API_KEY": key},
     )
     _convert_audio(raw, out_path, tempo=tempo)
     raw.unlink(missing_ok=True)
@@ -4277,12 +4285,53 @@ def covered_research(days: int = 14, *, runs_root: Path | None = None, now: dt.d
     return sorted(covered)
 
 
+def _default_owner_telegram_id() -> str | None:
+    """Resolve owner numeric Telegram chat id from env, runtime.json, or openclaw.json (BUG-043)."""
+    def _parse(value: object) -> str | None:
+        if isinstance(value, bool) or value is None:
+            return None
+        text = str(value).strip().removeprefix("telegram:").strip()
+        return text if re.fullmatch(r"-?[0-9]{5,20}", text) else None
+
+    override = _parse(os.environ.get("BUTLER_OWNER_TELEGRAM_ID"))
+    if override:
+        return override
+    cfg_env = os.environ.get("BUTLER_RUNTIME_CONFIG", "").strip()
+    cfg_path = Path(cfg_env).expanduser() if cfg_env else (Path.home() / ".local/share/butler-core/runtime.json")
+    try:
+        if not cfg_path.is_symlink() and cfg_path.is_file() and cfg_path.stat().st_size <= 65536:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            schema = data.get("schema") if isinstance(data, dict) else False
+            if isinstance(data, dict) and (schema is None or (type(schema) is int and schema == 1)):
+                found = _parse(data.get("owner_telegram_id"))
+                if found:
+                    return found
+    except (OSError, ValueError):
+        pass
+    oc_path = Path.home() / ".openclaw/openclaw.json"
+    try:
+        if not oc_path.is_symlink() and oc_path.is_file() and oc_path.stat().st_size <= 2 * 1024 * 1024:
+            node: object = json.loads(oc_path.read_text(encoding="utf-8"))
+            for key in ("channels", "telegram", "accounts", "butler"):
+                if not isinstance(node, dict):
+                    return None
+                node = node.get(key)
+            allow = node.get("allowFrom") if isinstance(node, dict) else None
+            if isinstance(allow, list):
+                ids = [parsed for item in allow if (parsed := _parse(item))]
+                if len(ids) == 1:
+                    return ids[0]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def publish_run(
     run_dir: str | Path,
     *,
     approval: str | None,
     account: str = "butler",
-    target: str = "253483520",
+    target: str | None = None,
     summary: str | None = None,
     dry_run: bool = False,
     allow_quiet_hours: bool = False,
@@ -4294,6 +4343,13 @@ def publish_run(
     the canonical run root can be sent, and a durable partial receipt prevents
     re-sending the MP4 if the credits upload needs a retry.
     """
+    if target is None:
+        target = _default_owner_telegram_id()
+        if not target:
+            raise ValidationError(
+                "Telegram target is not configured (pass target/--target, set BUTLER_OWNER_TELEGRAM_ID, "
+                "or publish runtime.json)"
+            )
     resolved = Path(run_dir).expanduser().resolve()
     runs_root = RUNS_ROOT.expanduser().resolve()
     try:

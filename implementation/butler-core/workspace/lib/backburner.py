@@ -55,11 +55,11 @@ from lib import vault
 # ───────────────────────────────────────────────────────────────────
 # Paths and contract
 # ───────────────────────────────────────────────────────────────────
-WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")
+WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
 STATE = WORKSPACE / "state" / "backburner"
 LOG = WORKSPACE / "logs" / "backburner.jsonl"
 PROMPT_FILE = WORKSPACE / "state" / "backburner-worker-prompt.txt"
-AMBIENT_SOCKET = Path("/Users/boris/.local/share/butler-ambient/ambient.sock")   # the display lives in the ambient service
+AMBIENT_SOCKET = Path.home() / ".local" / "share" / "butler-ambient" / "ambient.sock"   # the display lives in the ambient service
 DISPLAY_TIMEOUT = 30                                                              # opening the panel window can take a few seconds
 
 SUBDIR = "Back Burner"

@@ -4,17 +4,123 @@ import Darwin
 // A stable app identity for the core daemon, so macOS privacy controls can allow
 // its backup writes to the external Storage0 disk. It only starts and supervises
 // the Python daemon; it reads no data and holds no credentials.
-let state = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/butler-core")
+var env = ProcessInfo.processInfo.environment
+let home: String = {
+    if let envHome = env["HOME"], !envHome.isEmpty {
+        return envHome
+    }
+    return FileManager.default.homeDirectoryForCurrentUser.path
+}()
+let homeURL = URL(fileURLWithPath: home, isDirectory: true)
+let state = homeURL.appendingPathComponent(".local/share/butler-core")
 let runtime = Bundle.main.bundleURL.deletingLastPathComponent()
 var signalHandlers: [DispatchSourceSignal] = []
+
+func expandAbsolutePath(_ raw: String?, home: String) -> String? {
+    guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+        return nil
+    }
+    let expanded: String
+    if value == "~" {
+        expanded = home
+    } else if value.hasPrefix("~/") {
+        expanded = home + String(value.dropFirst())
+    } else {
+        expanded = value
+    }
+    return expanded.hasPrefix("/") ? expanded : nil
+}
+
+func normalizeNodeBin(_ raw: String?, home: String) -> String? {
+    guard let expanded = expandAbsolutePath(raw, home: home) else {
+        return nil
+    }
+    var url = URL(fileURLWithPath: expanded)
+    var isDir: ObjCBool = false
+    let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+    if url.lastPathComponent == "node" || (exists && !isDir.boolValue) {
+        url = url.deletingLastPathComponent()
+    }
+    return url.path
+}
+
+func isValidSchema(_ value: Any?) -> Bool {
+    guard let value = value else { return true }
+    guard let num = value as? NSNumber else { return false }
+    return CFGetTypeID(num) != CFBooleanGetTypeID() && num.intValue == 1 && Double(num.intValue) == num.doubleValue
+}
+
+func parseV22Version(_ name: String) -> (Int, Int)? {
+    guard name.hasPrefix("v22.") else { return nil }
+    let parts = name.dropFirst(4).split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 1 || parts.count == 2 else { return nil }
+    guard let minor = Int(parts[0]) else { return nil }
+    let patch = parts.count == 2 ? Int(parts[1]) : 0
+    guard let resolvedPatch = patch else { return nil }
+    return (minor, resolvedPatch)
+}
+
+func resolveNodeBin(home: String, env: [String: String]) -> String? {
+    let fm = FileManager.default
+    if let override = normalizeNodeBin(env["BUTLER_NODE_BIN"], home: home) {
+        return override
+    }
+    let configPath = expandAbsolutePath(env["BUTLER_RUNTIME_CONFIG"], home: home)
+        ?? (home + "/.local/share/butler-core/runtime.json")
+    if let attrs = try? fm.attributesOfItem(atPath: configPath),
+       (attrs[.type] as? FileAttributeType) == .typeRegular,
+       ((attrs[.size] as? NSNumber)?.intValue ?? Int.max) <= 65536,
+       let data = try? Data(contentsOf: URL(fileURLWithPath: configPath)),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       isValidSchema(obj["schema"]),
+       let configured = normalizeNodeBin(obj["node_bin"] as? String, home: home),
+       fm.isExecutableFile(atPath: "\(configured)/node") {
+        return configured
+    }
+    let nvmRoot = home + "/.nvm/versions/node"
+    if let entries = try? fm.contentsOfDirectory(atPath: nvmRoot) {
+        var best: ((Int, Int), String)? = nil
+        for entry in entries {
+            guard let version = parseV22Version(entry) else { continue }
+            let binDir = "\(nvmRoot)/\(entry)/bin"
+            guard fm.isExecutableFile(atPath: "\(binDir)/node") else { continue }
+            if let current = best {
+                if version > current.0 { best = (version, binDir) }
+            } else {
+                best = (version, binDir)
+            }
+        }
+        if let found = best {
+            return found.1
+        }
+    }
+    for candidate in ["\(home)/.openclaw/tools/node/bin", "\(home)/.nvm/current/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
+        if fm.isExecutableFile(atPath: "\(candidate)/node") {
+            return candidate
+        }
+    }
+    return nil
+}
+
+func buildPath(_ entries: [String?]) -> String {
+    var seen = Set<String>()
+    var result: [String] = []
+    for entry in entries {
+        guard let value = entry, !value.isEmpty else { continue }
+        if seen.insert(value).inserted {
+            result.append(value)
+        }
+    }
+    return result.joined(separator: ":")
+}
 
 try? FileManager.default.createDirectory(at: state.appendingPathComponent("logs"), withIntermediateDirectories: true,
                                          attributes: [.posixPermissions: 0o700])
 let process = Process()
 process.executableURL = runtime.appendingPathComponent(".venv/bin/python")
 process.arguments = ["-m", "butler_core.cli", "daemon", "--state", state.path]
-var env = ProcessInfo.processInfo.environment
-env["PATH"] = "/Users/boris/.nvm/versions/node/v22.22.3/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+let nodeBin = resolveNodeBin(home: home, env: env)
+env["PATH"] = buildPath([nodeBin, "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
 env["PYTHONDONTWRITEBYTECODE"] = "1"
 env["PYTHONUNBUFFERED"] = "1"
 process.environment = env

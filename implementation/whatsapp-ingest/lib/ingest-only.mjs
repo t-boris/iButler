@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const WORKSPACE = "/Users/boris/.openclaw/workspace-butler";
+const WORKSPACE = path.join(os.homedir(), ".openclaw", "workspace-butler");
 const PYTHON = "/opt/miniconda3/bin/python3";
 const WRITER = fileURLToPath(new URL("./write-inbox.py", import.meta.url));
 

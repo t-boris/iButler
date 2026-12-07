@@ -51,6 +51,10 @@ class Diagnostics:
     def __init__(self, store, clock=time.time):
         self.store, self.clock = store, clock
 
+    def mask(self, text):
+        """The same masking diagnostics apply to free text, for a caller that shows the text to the owner."""
+        return mask_text(str(text))
+
     def record(self, kind, detail=None, correlation=None, db=None):
         row = (self.clock(), correlation, kind, dumps(redact(detail or {})))
         sql = "INSERT INTO diagnostics(at,correlation,kind,detail) VALUES(?,?,?,?)"

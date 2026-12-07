@@ -19,6 +19,9 @@ from .store import dumps, loads, new_id
 SOURCES = ("rules", "system1", "system2", "cli", "bridge", "ambient", "cron", "core")
 TERMINAL = ("succeeded", "failed", "cancelled")
 BACKOFF = (2, 10, 30, 60, 120)
+# BUG-039: how long after the previous look an unresolved operation is checked again (the n-th recheck uses entry n-1);
+# four rechecks at most, so an operation whose effect never shows up stops costing lookups and waits for the owner.
+RECHECK_AFTER = (600, 3600, 6 * 3600, 24 * 3600)
 
 
 class OperationError(ValueError):
@@ -308,9 +311,13 @@ class Operations:
 
     # -- reconciliation and resolution --------------------------------------------
 
-    def reconcile(self, op_id):
+    def reconcile(self, op_id, *, recheck=False):
+        """Ask the adapter whether the effect exists. ``recheck`` is a later look at an operation that already waits for
+        the owner (BUG-039): only proof that the effect exists may move it; "not found" and "unknown" are recorded as
+        evidence and never retry it, because by then the world may have moved on (a rewritten file does not prove that
+        the earlier write never happened)."""
         row = self.get(op_id)
-        if row["state"] not in ("dispatching", "needs_reconciliation"):
+        if row["state"] not in (("needs_reconciliation",) if recheck else ("dispatching", "needs_reconciliation")):
             return row["state"]
         rule = self.rule(row["kind"]) or {}
         adapter = self.adapters.get(rule.get("adapter"))
@@ -334,6 +341,8 @@ class Operations:
             if changed:
                 self.on_change(op_id, state)
             return self.get(op_id)["state"]
+        if recheck:
+            return self.get(op_id)["state"]
         if outcome == NOT_DONE:
             return self._retry_or_fail(op_id, "reconciled_not_done", "effect not found")
         with self.store.transaction(guard=False) as db:
@@ -346,6 +355,23 @@ class Operations:
             return self.get(op_id)["state"]
         self.on_change(op_id, "needs_reconciliation")
         return "needs_reconciliation"
+
+    def due_for_recheck(self, now=None):
+        """Unresolved operations whose adapter can look the effect up and whose next recheck is due (BUG-039)."""
+        now = self.clock() if now is None else now
+        due = []
+        for row in self.store.query("SELECT id, kind FROM operations WHERE state='needs_reconciliation'"
+                                    " ORDER BY created_at"):
+            rule = self.rule(row["kind"]) or {}
+            if rule.get("reconcile", "auto") == "owner" or self.adapters.get(rule.get("adapter")) is None:
+                continue
+            looks = self.store.one("SELECT COUNT(*), MAX(at) FROM reconciliations WHERE operation=?", (row["id"],))
+            done, last = looks[0], looks[1]
+            if done == 0 or done > len(RECHECK_AFTER):
+                continue                            # never looked at (the first look belongs to reconcile), or enough looks
+            if now - last >= RECHECK_AFTER[done - 1]:
+                due.append(row["id"])
+        return due
 
     def resolve(self, op_id, outcome, evidence, resolver, channel):
         """Owner records the externally verified outcome. Never dispatches anything."""

@@ -145,12 +145,27 @@ class DispatchAdapter(Adapter):
             return True  # cannot check identity; do not declare a possibly live worker lost
         return self.marker(key) in shown
 
+    @staticmethod
+    def _denials(value):
+        """BUG-041: the monitor's access-denial evidence (a count and a few masked paths), or None when it is not that shape.
+
+        The exit status stays the worker's own; this only makes the refused operations visible on the operation."""
+        if not isinstance(value, dict) or type(value.get("count")) is not int or value["count"] < 1:
+            return None
+        paths = value.get("paths")
+        if not isinstance(paths, list) or not all(isinstance(item, str) for item in paths):
+            return None
+        return {"count": value["count"], "paths": [item[:120] for item in paths[:5]]}
+
     def _result(self, path, result):
         code = result.get("exit_code")
         summary = {"dispatch_id": path.name, "exit_code": code}
         for field in ("duration_sec", "estimated_cost_usd"):
             if field in result:
                 summary[field] = result[field]
+        denials = self._denials(result.get("denials"))
+        if denials:
+            summary["denials"] = denials
         if code == 0:
             return SUCCEEDED, summary
         if code == CANCELLED_EXIT:

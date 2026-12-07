@@ -94,7 +94,7 @@ Rules:
 ## Parallel/background work — ALWAYS butler-dispatch, NEVER native subagents
 
 For ANY parallel or long-running work use `butler-dispatch`, NOT the codex-native `subagents`/`sessions_spawn` tool.
-Reason: `butler-dispatch` posts live progress to Boris's Telegram (▶ start, milestones, ✅ done). Native subagents run silently — Boris sees nothing.
+Reason: `butler-dispatch` posts one status line to Boris's Telegram when the task ends (✅ done, or ❌ FAILED with the reason). Native subagents run silently — Boris sees nothing.
 
 ```
 ./bin/butler-dispatch start architecture|research|documentation … → codex/gpt-5.5
@@ -109,7 +109,7 @@ ID2=$(./bin/butler-dispatch start research --project ~/github.com/X --prompt "fo
 ./bin/butler-dispatch wait $ID1 900 ; ./bin/butler-dispatch wait $ID2 900
 ./bin/butler-dispatch tail $ID1 50  ; ./bin/butler-dispatch tail $ID2 50
 ```
-Each dispatched worker auto-posts status to TG via `butler-notify`. Don't dispatch the same task twice.
+The dispatcher posts that one status line itself; a worker uses `butler-notify` only when it is blocked and needs Boris, or something critical happened. Don't dispatch the same task twice.
 
 ### Task-completion wake — you continue the goal autonomously
 
@@ -139,7 +139,7 @@ artifact. A missing Veo clip is a normal template fallback, not a failed run.
 
 If the result is terminal (goal reached, or a FAIL you can't recover) — report the outcome to Boris and stop the chain.
 
-**Missed wakes (catch-up).** A wake is best-effort and non-blocking: if your session was busy (e.g. you were running a parallel pipeline) the wake is dropped after ~180s and recorded to `state/pending-wakes.jsonl`. If you ever see entries there you haven't handled, reconcile: `./bin/butler-dispatch list` shows recent dispatches with status — act on any `done`/`failed` ones you missed, then clear the handled lines.
+**Missed wakes (catch-up).** A wake is best-effort and non-blocking: if your session was busy or the gateway failed, it is recorded in `state/pending-wakes.jsonl` (append-only; never edit it). The dispatcher retries such a wake ONCE, automatically after the next successful wake or with `./bin/butler-dispatch replay-wakes`, when it is under 24 h old and definitely not delivered; a timeout (it may have been delivered), anything older and any failed retry are reported to Boris once in one summary line and recorded in `state/pending-wakes-resolved.jsonl`. A replayed wake starts with `[replayed wake]`. To check what you missed: `./bin/butler-dispatch list` shows recent dispatches with status.
 
 ## Butler CLIs (in `bin/`, each has `--help`)
 
@@ -180,7 +180,7 @@ A separate Telegram user-client (`bin/tg-userbot`, Telethon, runs as launchd ser
 ### Project chats → digests (Phase 2)
 
 Allowlisted `project:<name>` chats are buffered raw (workspace, non-vault). The `project-digest-daily` cron wakes you to digest them. Procedure:
-1. `./bin/butler-ingest buffers` — project chats with new messages. Empty → finish silently.
+1. `./bin/butler-ingest buffers` — project chats with new messages. Empty → end your reply with exactly `NO_REPLY` (a cron turn that ends with no text at all is recorded as a failed run, BUG-036).
 2. For EACH: `./bin/butler-ingest buffer-read <chat_id>` → the raw messages. Summarize the **project-relevant** content (decisions, tasks/owners, blockers, prices, dates, facts — skip chit-chat), in Russian, as Markdown. Apply "semantic within": if a message clearly belongs to a different project, note it.
 3. Save: write the digest to a temp file, then `./bin/butler-ingest digest-save --project <name> --chat <chat_id> --from <tmpfile> --title "<chat title>"` → files it to `Projects/<name>/Chat Digests/<date>.md` (auto-allowed by policy) and clears the buffer.
 4. Post a short Telegram summary per project ("📌 VIVA: 2 решения, 1 блокер — детали в Chat Digests/<date>").

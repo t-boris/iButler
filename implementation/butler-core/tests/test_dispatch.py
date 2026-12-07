@@ -43,20 +43,47 @@ def substitute(text, old, new):
     return text.replace(old, new)
 
 
+def substitute_any(text, olds, new):
+    matches = [old for old in olds if old in text]
+    if len(matches) != 1 or text.count(matches[0]) != 1:
+        raise AssertionError(f"dispatcher changed shape near {olds!r}; update the harness")
+    return text.replace(matches[0], new)
+
+
 def fake_workspace(root, dispatcher=None):
     """``dispatcher``: a dispatch.py to run instead of the installed one (BUG-018 tests the repository copy)."""
     ws = (root / "ws").resolve()
     (ws / "lib").mkdir(parents=True)
     (ws / "projects/demo").mkdir(parents=True)
     source = (dispatcher or INSTALLED / "lib/dispatch.py").read_text()
-    source = substitute(source, 'WORKSPACE  = Path("/Users/boris/.openclaw/workspace-butler")', f'WORKSPACE  = Path("{ws}")')
-    source = substitute(source, 'CLAUDE_BIN = "/Users/boris/.local/bin/claude"', f'CLAUDE_BIN = "{ws}/fake-backend"')
+    source = substitute_any(
+        source,
+        (
+            'WORKSPACE  = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE  = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE  = Path("{ws}")',
+    )
+    source = substitute_any(
+        source,
+        (
+            'CLAUDE_BIN = str(Path.home() / ".local" / "bin" / "claude")',
+            'CLAUDE_BIN = "/Users/boris/.local/bin/claude"',
+        ),
+        f'CLAUDE_BIN = "{ws}/fake-backend"',
+    )
     source = substitute(source, 'OPENCLAW_BIN = "/opt/homebrew/bin/openclaw"', 'OPENCLAW_BIN = "/usr/bin/true"')
     source = substitute(source, "CODEX_BIN_CANDIDATES = [\n", f'CODEX_BIN_CANDIDATES = [\n    "{ws}/fake-backend",\n')
     source = substitute(source, "ALLOWED_PROJECT_ROOTS = [\n", f'ALLOWED_PROJECT_ROOTS = [\n    "{ws}/projects",\n')
     (ws / "lib/dispatch.py").write_text(source)
-    cost = substitute((INSTALLED / "lib/cost.py").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                      f'WORKSPACE = Path("{ws}")')
+    cost = substitute_any(
+        (INSTALLED / "lib/cost.py").read_text(),
+        (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE = Path("{ws}")',
+    )
     (ws / "lib/cost.py").write_text(cost)
     (ws / "lib/__init__.py").write_text("")
     shutil.copy(CLIENT, ws / "lib/butler_core_client.py")
@@ -93,6 +120,41 @@ def wait_for(predicate, timeout=20.0):
             return value
         time.sleep(0.1)
     raise AssertionError("condition not reached in time")
+
+
+class DispatchAdapterDenialsTest(unittest.TestCase):
+    """BUG-041: pure unit tests for DispatchAdapter access-denial evidence (runs on CI without installed workspace)."""
+
+    def setUp(self):
+        self.root = short_dir()
+        self.ws = (self.root / "ws").resolve()
+        self.ws.mkdir(parents=True)
+        self.dispatcher = DispatchAdapter(self.ws, Path(sys.executable), "/usr/bin:/bin")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_access_denial_evidence_reaches_the_operation_result(self):
+        """BUG-041: the exit status stays the worker's; the denial count and masked paths are on the operation."""
+        key = "20261024-100001-abc124"
+        path = self.ws / "state/dispatches" / key
+        path.mkdir(parents=True)
+        (path / "meta.json").write_text(json.dumps({"dispatch_id": key, "started_at_ts": int(time.time())}))
+        (path / "result.json").write_text(json.dumps({"exit_code": 0, "duration_sec": 3, "estimated_cost_usd": 0.1,
+                                                      "denials": {"count": 2, "paths": ["~/Documents/KnowledgeDB/a.md"]}}))
+        status, summary = self.dispatcher.track({"params": {"dispatch_id": key}})
+        self.assertEqual(status, "succeeded")
+        self.assertEqual(summary["denials"], {"count": 2, "paths": ["~/Documents/KnowledgeDB/a.md"]})
+
+    def test_malformed_denial_evidence_is_dropped_not_trusted(self):
+        key = "20261024-100002-abc125"
+        path = self.ws / "state/dispatches" / key
+        path.mkdir(parents=True)
+        (path / "meta.json").write_text(json.dumps({"dispatch_id": key, "started_at_ts": int(time.time())}))
+        (path / "result.json").write_text(json.dumps({"exit_code": 0, "denials": {"count": "many", "paths": "x"}}))
+        status, summary = self.dispatcher.track({"params": {"dispatch_id": key}})
+        self.assertEqual(status, "succeeded")
+        self.assertNotIn("denials", summary)
 
 
 @unittest.skipUnless((INSTALLED / "lib/dispatch.py").is_file() and PYTHON.exists(), "Butler workspace not installed")

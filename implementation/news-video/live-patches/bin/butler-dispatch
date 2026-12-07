@@ -29,7 +29,7 @@
 #   --json                     JSON result (default: text + summary footer on stderr)
 
 set -e
-WORKSPACE=/Users/boris/.openclaw/workspace-butler
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
 export PYTHONPATH="$WORKSPACE"
 if [ -z "$1" ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
   /opt/miniconda3/bin/python -m lib.dispatch

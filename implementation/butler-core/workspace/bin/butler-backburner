@@ -14,7 +14,7 @@
 # Playbook: docs/back-burner.md.  State: state/backburner/.  Log: logs/backburner.jsonl.
 
 set -e
-WORKSPACE=/Users/boris/.openclaw/workspace-butler
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
 export PYTHONPATH="$WORKSPACE"
 cd "$WORKSPACE"
 

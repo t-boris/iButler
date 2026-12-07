@@ -13,6 +13,7 @@ EXAMPLES = PACKAGE / "contracts" / "examples" / "v1"
 # Module -> butler_core modules it may import. Anything else is a boundary violation.
 ALLOWED = {
     "rules": set(),
+    "runtime": set(),
     "learning": set(),
     "contracts": set(),
     "store": set(),
@@ -40,7 +41,7 @@ ALLOWED = {
     "daemon": None,
     "__init__": set(),
 }
-ADAPTER_ALLOWED = {"contracts", "adapters"}
+ADAPTER_ALLOWED = {"contracts", "adapters", "runtime"}
 
 
 def imports(path, package_parts):

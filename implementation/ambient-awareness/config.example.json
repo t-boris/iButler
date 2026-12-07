@@ -6,5 +6,5 @@
   "person_detector": "/absolute/local/path/object_detection_yolox_2022nov.onnx",
   "whisper_model": "/absolute/local/path/ggml-base.bin",
   "vision_model": "gemma3:4b",
-  "telegram_target": "253483520"
+  "telegram_target": "<owner-telegram-id>"
 }

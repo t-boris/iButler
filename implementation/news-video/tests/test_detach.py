@@ -145,7 +145,7 @@ class FallbackRunMetadataTests(unittest.TestCase):
             with mock.patch.object(nv, "RUNS_ROOT", root / "runs"):
                 run_dir = nv.RUNS_ROOT / episode["episode_id"]
                 nv.render_episode(episode_path, output_dir=run_dir, tts="none")
-                clean = nv.publish_run(run_dir, approval=None, dry_run=True)
+                clean = nv.publish_run(run_dir, approval=None, target="9990001", dry_run=True)
                 self.assertNotIn("⚠️", clean["video_message"])
                 meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
                 self.assertEqual([], meta["voice_fallbacks"])
@@ -155,7 +155,7 @@ class FallbackRunMetadataTests(unittest.TestCase):
                 meta["warnings"].append(warning)
                 meta["voice_fallbacks"] = nv.voice_fallbacks(meta["warnings"])
                 (run_dir / "run.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-                degraded = nv.publish_run(run_dir, approval=None, dry_run=True)
+                degraded = nv.publish_run(run_dir, approval=None, target="9990001", dry_run=True)
             self.assertIn("⚠️ Озвучка частично запасным голосом: 1 из 2 сцен", degraded["video_message"])
             self.assertIn("macOS Milena вместо OpenAI cedar", degraded["video_message"])
 

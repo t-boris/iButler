@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")
+WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
 # Works both in the live workspace and in the repository overlay/test tree.
 LOCAL_ROOT = Path(__file__).resolve().parents[1]
 for root in (WORKSPACE, LOCAL_ROOT):
@@ -86,7 +86,7 @@ def _build_parser() -> argparse.ArgumentParser:
     publish = sub.add_parser("publish", help="idempotently deliver a completed run and credits to Boris on Telegram")
     publish.add_argument("run_dir")
     publish.add_argument("--account", default="butler")
-    publish.add_argument("--target", default="253483520")
+    publish.add_argument("--target", default=None, help="Telegram owner chat id (defaults to runtime config / BUTLER_OWNER_TELEGRAM_ID)")
     publish.add_argument("--summary", help="short Telegram caption; defaults to the episode title")
     publish.add_argument("--approve-delivery", help="user request or authorized schedule reference")
     publish.add_argument("--dry-run", action="store_true", help="validate and preview without contacting Telegram")

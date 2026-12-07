@@ -52,19 +52,131 @@ from lib import cost as cost_mod
 
 TaskKind = Literal["architecture", "code", "review", "research", "documentation", "tests", "curate", "classify", "news", "video", "backburner"]
 
-CLAUDE_BIN = "/Users/boris/.local/bin/claude"
+_TELEGRAM_ID_RE = re.compile(r"-?[0-9]{5,20}")
+_NVM_V22_RE = re.compile(r"^v22\.(\d+)(?:\.(\d+))?$")
+
+
+def _valid_runtime_schema(value: object) -> bool:
+    return value is None or (type(value) is int and value == 1)
+
+
+def _load_runtime_config() -> dict:
+    """Read shared ~/.local/share/butler-core/runtime.json (or BUTLER_RUNTIME_CONFIG) safely (BUG-043)."""
+    override = os.environ.get("BUTLER_RUNTIME_CONFIG", "").strip()
+    path = Path(override).expanduser() if override else (Path.home() / ".local/share/butler-core/runtime.json")
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or not _valid_runtime_schema(data.get("schema")):
+        return {}
+    return data
+
+
+def _normalize_node_bin(raw: object) -> str:
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        return ""
+    if path.name == "node" or path.is_file():
+        return str(path.parent)
+    return str(path)
+
+
+def _resolve_node_bin() -> str:
+    """Resolve Node bin directory: BUTLER_NODE_BIN -> runtime.json -> NVM v22.* -> PATH/Homebrew."""
+    override = _normalize_node_bin(os.environ.get("BUTLER_NODE_BIN"))
+    if override:
+        return override
+    configured = _normalize_node_bin(_load_runtime_config().get("node_bin"))
+    if configured and (Path(configured) / "node").is_file() and os.access(Path(configured) / "node", os.X_OK):
+        return configured
+    home = Path.home()
+    nvm_root = home / ".nvm/versions/node"
+    try:
+        entries = list(nvm_root.iterdir())
+    except OSError:
+        entries = []
+    v22: list[tuple[tuple[int, int], Path]] = []
+    for entry in entries:
+        match = _NVM_V22_RE.fullmatch(entry.name)
+        if match and (entry / "bin/node").is_file() and os.access(entry / "bin/node", os.X_OK):
+            v22.append(((int(match.group(1)), int(match.group(2) or 0)), entry / "bin"))
+    if v22:
+        v22.sort(key=lambda item: item[0], reverse=True)
+        return str(v22[0][1])
+    for candidate in (home / ".openclaw/tools/node/bin", home / ".nvm/current/bin"):
+        if (candidate / "node").is_file() and os.access(candidate / "node", os.X_OK):
+            return str(candidate)
+    located = shutil.which("node")
+    if located:
+        return str(Path(located).parent)
+    for candidate in (Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+        if (candidate / "node").is_file() and os.access(candidate / "node", os.X_OK):
+            return str(candidate)
+    return ""
+
+
+def _parse_telegram_id(value: object) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    text = str(value).strip()
+    if text.startswith("telegram:"):
+        text = text.removeprefix("telegram:").strip()
+    return text if _TELEGRAM_ID_RE.fullmatch(text) else ""
+
+
+def _resolve_owner_telegram_id() -> str:
+    """Resolve owner numeric Telegram id: BUTLER_OWNER_TELEGRAM_ID -> runtime.json -> openclaw.json."""
+    override = _parse_telegram_id(os.environ.get("BUTLER_OWNER_TELEGRAM_ID"))
+    if override:
+        return override
+    configured = _parse_telegram_id(_load_runtime_config().get("owner_telegram_id"))
+    if configured:
+        return configured
+    oc_path = Path.home() / ".openclaw/openclaw.json"
+    try:
+        if oc_path.is_symlink() or not oc_path.is_file() or oc_path.stat().st_size > 2 * 1024 * 1024:
+            return ""
+        node: object = json.loads(oc_path.read_text(encoding="utf-8"))
+        for key in ("channels", "telegram", "accounts", "butler"):
+            if not isinstance(node, dict):
+                return ""
+            node = node.get(key)
+        allow = node.get("allowFrom") if isinstance(node, dict) else None
+        if isinstance(allow, list):
+            ids = [parsed for item in allow if (parsed := _parse_telegram_id(item))]
+            if len(ids) == 1:
+                return ids[0]
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _owner_session_key() -> str:
+    owner = _resolve_owner_telegram_id()
+    return f"agent:butler:telegram:direct:{owner}" if owner else ""
+
+
+CLAUDE_BIN = str(Path.home() / ".local" / "bin" / "claude")
+# Node runtime for the openclaw CLI. Must match the Node the gateway itself runs on
+# (launchd: ~/.nvm/versions/node/v22.*/bin/node, published via runtime.json). Do NOT use Homebrew node@24:
+# it is linked against libsimdjson.33 and died on the 2026-10 simdjson upgrade
+# (every dispatch wake exited -6 from 2026-10-10 to 2026-10-23).
+NODE_BIN = _resolve_node_bin()
 CODEX_BIN_CANDIDATES = [
     "/opt/homebrew/bin/codex",
-    "/Users/boris/.nvm/versions/node/v22.22.3/bin/codex",
+    *([f"{NODE_BIN}/codex"] if NODE_BIN else []),
     "/Applications/ChatGPT.app/Contents/Resources/codex",
 ]
 OPENCLAW_BIN = "/opt/homebrew/bin/openclaw"
-# Node runtime for the openclaw CLI. Must match the Node the gateway itself runs on
-# (launchd: ~/.nvm/versions/node/v22.22.3/bin/node). Do NOT use Homebrew node@24:
-# it is linked against libsimdjson.33 and died on the 2026-10 simdjson upgrade
-# (every dispatch wake exited -6 from 2026-10-10 to 2026-10-23).
-NODE_BIN = "/Users/boris/.nvm/versions/node/v22.22.3/bin"
-WORKSPACE  = Path("/Users/boris/.openclaw/workspace-butler")
+WORKSPACE  = Path.home() / ".openclaw" / "workspace-butler"
 DISPATCH_ROOT = WORKSPACE / "state" / "dispatches"
 
 # ── Task-completion wake (autonomous continuation) ──────────────────
@@ -72,7 +184,7 @@ DISPATCH_ROOT = WORKSPACE / "state" / "dispatches"
 # can react / continue the goal. Bounded by CHAIN_DEPTH_CAP to stop runaway
 # dispatch→wake→dispatch loops. (Decisions: Boris 2026-05-30 — autonomous, all
 # async tasks, silent in quiet hours.)
-BUTLER_SESSION_KEY = "agent:butler:telegram:direct:253483520"
+BUTLER_SESSION_KEY = _owner_session_key()
 CHAIN_DEPTH_CAP = 20
 QUIET_START_HOUR = 22   # 22:00 local (CT) — inclusive
 QUIET_END_HOUR   = 8    # 08:00 local (CT) — exclusive
@@ -88,6 +200,14 @@ QUIET_END_HOUR   = 8    # 08:00 local (CT) — exclusive
 WAKE_TIMEOUT_SECONDS = 180
 WAKE_LOCK = WORKSPACE / "state" / "wake.lock"
 PENDING_WAKES = WORKSPACE / "state" / "pending-wakes.jsonl"
+# BUG-030: a dropped wake is replayed once while it is under REPLAY_MAX_AGE old (owner, 2026-11-10); what cannot be replayed
+# is reported once. PENDING_WAKES stays append-only; what happened to each entry goes to WAKES_RESOLVED.
+WAKES_RESOLVED = WORKSPACE / "state" / "pending-wakes-resolved.jsonl"
+REPLAY_LOCK = WORKSPACE / "state" / "wake-replay.lock"
+REPLAY_MAX_AGE = 24 * 3600
+REPLAY_BATCH = 3
+# BUG-043: where a failure of the status or wake path is written (it used to be swallowed).
+WAKE_FAIL_LOG = Path.home() / ".openclaw" / "wrappers" / "locks" / "notify-failures.log"
 
 # Per-kind default timeouts (seconds). Coding a multi-file feature can take well over
 # 30 min, so `code`/`architecture` get generous budgets; quick reviews stay short.
@@ -201,9 +321,9 @@ def _codex_bin() -> str:
     raise RuntimeError(f"codex CLI not found; tried: {', '.join(CODEX_BIN_CANDIDATES)}")
 
 ALLOWED_PROJECT_ROOTS = [
-    "/Users/boris/Projects",
-    "/Users/boris/github.com",
-    "/Users/boris/.openclaw/workspace-butler",
+    str(Path.home() / "Projects"),
+    str(Path.home() / "github.com"),
+    str(WORKSPACE),
 ]
 
 
@@ -243,17 +363,15 @@ def _resolve_project_path(p: str) -> Path:
 
 
 NOTIFY_PREAMBLE = """\
-You are a dispatched worker. Boris is waiting in Telegram for progress.
+You are a dispatched worker. The dispatcher itself tells Boris in Telegram when this task ends (one line, success or
+failure), so do NOT send start, progress or "done" messages of your own.
 
-You can send live status updates to his Telegram chat by calling the shell command:
-  butler-notify "your status text here"
-
-Required updates (use Bash tool to call butler-notify):
-  1. AT START: butler-notify "starting — <one-line plan>"
-  2. AT EACH MILESTONE (~every 2-3 min or after major sub-task): butler-notify "<what you found/did, 1 line>"
-  3. AT END: butler-notify "done — <one-line summary, key paths>"
-
-Keep messages short (<160 chars). Do not spam — at least 60s between updates unless something critical happens.
+Call the shell command
+  butler-notify "your text here"
+only when
+  - you are blocked and need a decision or an input from Boris: say exactly what you need, or
+  - something critical happened that he must know before the task ends.
+Keep it under 160 chars and send it once per issue.
 
 ────────────────────────────────────────
 TASK:
@@ -517,7 +635,9 @@ def start_dispatch(
     monitor_cmd = [sys.executable, "-m", "lib.dispatch", "_monitor", dispatch_id]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(WORKSPACE)
-    env["BUTLER_NOTIFY_TARGET"]  = env.get("BUTLER_NOTIFY_TARGET",  "253483520")
+    owner_target = env.get("BUTLER_NOTIFY_TARGET") or _resolve_owner_telegram_id()
+    if owner_target:
+        env["BUTLER_NOTIFY_TARGET"] = owner_target
     env["BUTLER_NOTIFY_ACCOUNT"] = env.get("BUTLER_NOTIFY_ACCOUNT", "butler")
     env["BUTLER_NOTIFY_PREFIX"]  = f"[{task_kind}:{dispatch_id[-6:]}]"
     env["PATH"] = f"{WORKSPACE}/bin:" + env.get("PATH", "")
@@ -539,15 +659,17 @@ def start_dispatch(
 
 
 def _notify(msg: str) -> None:
-    """Best-effort: post status update to user's TG. Never raises."""
+    """Best-effort: post status update to user's TG. Never raises; a notice that could not go out is logged (BUG-043)."""
     try:
-        subprocess.run(
+        done = subprocess.run(
             [str(WORKSPACE / "bin" / "butler-notify"), msg],
             timeout=10, check=False,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-    except Exception:
-        pass
+        if done.returncode:
+            _log_wake_failure(WAKE_FAIL_LOG, f"status notice not sent: butler-notify exit {done.returncode}")
+    except Exception as e:  # noqa: BLE001 — best-effort, but never silent
+        _log_wake_failure(WAKE_FAIL_LOG, f"status notice not sent: {e.__class__.__name__}: {e}")
 
 
 def _in_quiet_hours() -> bool:
@@ -579,10 +701,15 @@ def _output_summary(d: Path, backend: str, limit: int = 400) -> str:
     return text[-limit:] if len(text) > limit else text
 
 
-def _wake_butler(dispatch_id: str, meta: dict, exit_code: int, chain_depth: int) -> None:
+def _wake_butler(dispatch_id: str, meta: dict, exit_code: int, chain_depth: int, *,
+                 record: bool = True, note: str = "") -> str:
     """Best-effort: wake the butler agent in its live DM session with the completion
     event so it can react / continue the goal autonomously. NEVER raises — a failed
     wake is logged, not propagated to the worker. Mirrors butler-notify's retry policy.
+
+    Returns what happened: "sent", "busy" (another wake in flight), "failed" (the gateway CLI exited non-zero),
+    "timeout" (it may still have delivered) or "crash". A failed wake is recorded for replay (BUG-030) unless
+    ``record`` is False, which is how the replay itself calls this; ``note`` is put in front of the message.
 
     Daytime: `--deliver` so the butler's reply pings Boris.
     Quiet hours: no `--deliver` (no ping); butler is told to surface anything via the
@@ -609,6 +736,15 @@ def _wake_butler(dispatch_id: str, meta: dict, exit_code: int, chain_depth: int)
         "HARD LIMITS (unchanged): deploy / push / delete / secrets / $0.10+ direct API "
         'spend still require Boris\'s explicit "да".',
     ]
+    denials = meta.get("denials")
+    if denials:
+        lines.append(
+            f"⚠ Access was denied {denials['count']} time(s) during this run"
+            + (f" ({', '.join(denials['paths'])})" if denials["paths"] else "")
+            + f". The status {status_word} is the worker's own and does not prove the requested effect happened "
+            "(a denied write is lost, a denied probe is harmless): verify the effect itself (note written, file changed, "
+            "queue emptied) before you report success to Boris."
+        )
     if at_cap:
         lines.append(
             f"⛔ CHAIN CAP REACHED ({CHAIN_DEPTH_CAP}): do NOT dispatch further. "
@@ -619,16 +755,27 @@ def _wake_butler(dispatch_id: str, meta: dict, exit_code: int, chain_depth: int)
             "Quiet hours (22:00–08:00): do NOT expect auto-delivery. If you must surface "
             "something to Boris, use `butler-notify` (silent). Otherwise just continue the work."
         )
+    if note:
+        lines.insert(0, note)
     message = "\n".join(lines)
 
-    cmd = [OPENCLAW_BIN, "agent", "--session-key", BUTLER_SESSION_KEY,
+    fail_log = WAKE_FAIL_LOG
+    session_key = BUTLER_SESSION_KEY or _owner_session_key()
+    if not session_key:
+        if record:
+            _record_pending_wake(dispatch_id, kind, exit_code, "owner Telegram id not configured")
+        _log_wake_failure(fail_log, f"wake of {dispatch_id} skipped: owner Telegram id not configured")
+        return "failed"
+
+    cmd = [OPENCLAW_BIN, "agent", "--session-key", session_key,
            "--message", message, "--timeout", str(WAKE_TIMEOUT_SECONDS)]
     if not quiet:
         cmd.append("--deliver")
 
     env = os.environ.copy()
-    env["PATH"] = f"{NODE_BIN}:" + env.get("PATH", "")
-    fail_log = Path.home() / ".openclaw" / "wrappers" / "locks" / "notify-failures.log"
+    node_bin = NODE_BIN or _resolve_node_bin()
+    if node_bin:
+        env["PATH"] = f"{node_bin}:" + env.get("PATH", "")
 
     # Single global wake lock — NON-BLOCKING. If another wake is already running
     # (butler session busy), skip-fast and record for catch-up rather than stacking
@@ -639,35 +786,42 @@ def _wake_butler(dispatch_id: str, meta: dict, exit_code: int, chain_depth: int)
     try:
         fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except (BlockingIOError, OSError):
-        _record_pending_wake(dispatch_id, kind, exit_code, "skipped: another wake in flight (butler busy)")
+        if record:
+            _record_pending_wake(dispatch_id, kind, exit_code, "skipped: another wake in flight (butler busy)")
         _log_wake_failure(fail_log, f"skipped {dispatch_id}: another wake in flight")
         lock_fh.close()
-        return
+        return "busy"
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=WAKE_TIMEOUT_SECONDS + 15, env=env)
         if proc.returncode == 0:
-            return
+            return "sent"
         out = (proc.stdout or "") + (proc.stderr or "")
-        _record_pending_wake(dispatch_id, kind, exit_code, f"wake exit {proc.returncode}")
+        if record:
+            _record_pending_wake(dispatch_id, kind, exit_code, f"wake exit {proc.returncode}")
         _log_wake_failure(fail_log, f"non-transient (exit {proc.returncode}) for {dispatch_id}: {out.strip()[-200:]}")
+        return "failed"
     except subprocess.TimeoutExpired:
-        _record_pending_wake(dispatch_id, kind, exit_code, "timeout (butler busy)")
+        if record:
+            _record_pending_wake(dispatch_id, kind, exit_code, "timeout (butler busy)")
         _log_wake_failure(fail_log, f"timeout waking butler for {dispatch_id} after {WAKE_TIMEOUT_SECONDS}s")
+        return "timeout"
     except Exception as e:  # noqa: BLE001 — best-effort, never propagate
-        _record_pending_wake(dispatch_id, kind, exit_code, f"crash: {e}")
+        if record:
+            _record_pending_wake(dispatch_id, kind, exit_code, f"crash: {e}")
         _log_wake_failure(fail_log, f"crash waking butler for {dispatch_id}: {e}")
+        return "crash"
     finally:
         try:
             fcntl.flock(lock_fh, fcntl.LOCK_UN)
-        except Exception:
-            pass
+        except OSError:
+            pass                     # closing the file releases the lock anyway
         lock_fh.close()
 
 
 def _record_pending_wake(dispatch_id: str, kind: str, exit_code: int, reason: str) -> None:
-    """Append a dropped/failed wake to the catch-up log so the butler can reconcile
-    later (e.g. via `butler-dispatch list`). Best-effort; never raises."""
+    """Append a dropped/failed wake to the catch-up log; replay_pending_wakes() reads it (BUG-030).
+    Best-effort and never raises, but a wake that cannot even be recorded is logged (BUG-043)."""
     try:
         PENDING_WAKES.parent.mkdir(parents=True, exist_ok=True)
         with PENDING_WAKES.open("a") as f:
@@ -675,8 +829,8 @@ def _record_pending_wake(dispatch_id: str, kind: str, exit_code: int, reason: st
                 "dispatch_id": dispatch_id, "task_kind": kind, "exit_code": exit_code,
                 "reason": reason, "at": dt.datetime.now().isoformat(timespec="seconds"),
             }, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001
+        _log_wake_failure(WAKE_FAIL_LOG, f"could not record the pending wake for {dispatch_id} ({reason}): {e}")
 
 
 def _log_wake_failure(fail_log: Path, msg: str) -> None:
@@ -684,8 +838,117 @@ def _log_wake_failure(fail_log: Path, msg: str) -> None:
         fail_log.parent.mkdir(parents=True, exist_ok=True)
         with fail_log.open("a") as f:
             f.write(f"[{dt.datetime.now().strftime('%H:%M:%S')}] wake: {msg}\n")
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001 — the log itself is unwritable: say so where the monitor's stderr goes
+        try:
+            sys.stderr.write(f"[wake-log unavailable: {e}] {msg}\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ── BUG-030: replay of dropped wakes ───────────────────────────────
+def _wake_class(reason: str) -> str:
+    """"definite": nothing can have reached the butler, one retry is safe. "unknown": it may have been delivered (a timeout)
+    or the reason is not one this code knows, so it is reported and never replayed blindly."""
+    text = (reason or "").strip().lower()
+    return "definite" if text.startswith(("wake exit", "skipped:", "crash:")) else "unknown"
+
+
+def _wake_key(entry: dict) -> str:
+    return f"{entry.get('dispatch_id')}|{entry.get('at')}|{entry.get('reason')}"
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return []
+    rows = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _resolve_wake(entry: dict, outcome: str) -> None:
+    with WAKES_RESOLVED.open("a") as f:
+        f.write(json.dumps({"key": _wake_key(entry), "dispatch_id": entry.get("dispatch_id"), "outcome": outcome,
+                            "at": dt.datetime.now().isoformat(timespec="seconds")}, ensure_ascii=False) + "\n")
+
+
+def replay_pending_wakes(*, now: Optional[float] = None) -> dict:
+    """Owner's rule (2026-11-10): retry a failed wake once if it is under 24 h old; report the rest.
+
+    * a definite failure (non-zero exit, skipped because another wake was running, crash) under a day old is sent again,
+      at most REPLAY_BATCH per run, once: a second failure is reported, never retried;
+    * a timeout may already have delivered the wake and is reported, not replayed; so is anything older than a day and
+      anything whose dispatch record is gone;
+    * one summary notice lists what was not replayed; nothing to report means nothing is said;
+    * a busy gateway leaves the entry open for the next run; two runs at once cannot send an entry twice.
+    PENDING_WAKES is never rewritten; WAKES_RESOLVED records what became of each entry."""
+    now = time.time() if now is None else now
+    summary: dict = {"replayed": 0, "busy": False,
+                     "reported": {"stale": 0, "unknown": 0, "failed_again": 0, "no_record": 0}}
+    REPLAY_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    lock_fh = open(REPLAY_LOCK, "w")
+    try:
+        try:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, OSError):
+            summary["busy"] = True
+            return summary
+        done = {row.get("key") for row in _read_jsonl(WAKES_RESOLVED)}
+        ids: list[str] = []
+        for entry in _read_jsonl(PENDING_WAKES):
+            if _wake_key(entry) in done:
+                continue
+            ident = str(entry.get("dispatch_id") or "")
+            try:
+                age = now - dt.datetime.fromisoformat(str(entry.get("at"))).timestamp()
+            except ValueError:
+                age = float("inf")
+            bucket = None
+            if age > REPLAY_MAX_AGE:
+                bucket = "stale"
+            elif _wake_class(str(entry.get("reason"))) != "definite":
+                bucket = "unknown"
+            elif not DISPATCH_ID_RE.fullmatch(ident) or not (_dispatch_dir(ident) / "meta.json").is_file():
+                bucket = "no_record"
+            elif summary["replayed"] >= REPLAY_BATCH:
+                continue                                          # stays open for the next run
+            else:
+                try:
+                    meta = json.loads((_dispatch_dir(ident) / "meta.json").read_text())
+                except (OSError, ValueError):
+                    bucket = "no_record"
+                else:
+                    outcome = _wake_butler(
+                        ident, meta, int(entry.get("exit_code") or 0), int(meta.get("chain_depth", 0)), record=False,
+                        note=f"[replayed wake] The first delivery of this completion failed ({entry.get('reason')}); "
+                             "this is the one late retry.")
+                    if outcome == "busy":
+                        break                                     # the butler is busy: try again on the next run
+                    if outcome == "sent":
+                        summary["replayed"] += 1
+                        _resolve_wake(entry, "replayed")
+                        continue
+                    bucket = "failed_again"
+            summary["reported"][bucket] += 1
+            ids.append(ident[-6:] or "?")
+            _resolve_wake(entry, f"reported:{bucket}")
+        reported = summary["reported"]
+        if any(reported.values()):
+            parts = [f"{reported[name]} {label}" for name, label in (
+                ("stale", "older than 24 h"), ("unknown", "delivery unknown (timeout)"),
+                ("failed_again", "failed again"), ("no_record", "dispatch record gone")) if reported[name]]
+            _notify(f"⚠ Dropped butler wakes: {summary['replayed']} replayed; not replayed: {', '.join(parts)}. "
+                    f"Ids: {', '.join(ids[:5])}{', …' if len(ids) > 5 else ''}.")
+        return summary
+    finally:
+        lock_fh.close()
 
 
 def _final_result(log: Path) -> Optional[dict]:
@@ -710,6 +973,66 @@ def _final_result(log: Path) -> Optional[dict]:
     except ValueError:
         return None
     return record if isinstance(record, dict) and record.get("type") == "result" else None
+
+
+# BUG-041: 67 dispatches since 2026-11-10 ended `done` with "PermissionError: [Errno 1] Operation not permitted" in the
+# worker's stderr, and nothing recorded what had been refused. The worker's own exit status stays what it reported (the denial
+# may be a probe it recovered from, e.g. a chmod on a rule file), so the evidence is recorded beside it and shown to the owner
+# and to the butler, who is told to verify the effect. Only the shapes that name a refused operation count: source code the
+# worker echoed ("except (..., PermissionError):") and the phrase alone do not.
+DENIAL_PATH_LIMIT = 5
+DENIAL_STATUS_PATHS = 2
+DENIAL_SHAPES = (
+    re.compile(r"PermissionError: \[Errno \d+\] [^:]+: '(?P<path>[^']+)'"),
+    re.compile(r"PermissionError: \[Errno \d+\]"),
+    re.compile(r"(?P<path>(?:/|~)[^\s'\":]+)'?: (?:Operation not permitted|Permission denied)\s*$"),
+)
+
+
+def _mask_path(raw: str) -> str:
+    """A path safe to show in a status line: the home folder is `~`, long digit runs are hidden, the length is bounded."""
+    path = raw.replace(str(Path.home()), "~")
+    path = re.sub(r"/Users/[^/\s]+", "~", path)
+    path = re.sub(r"(?<!\d)\d{7,}(?!\d)", lambda m: "####" + m.group(0)[-3:], path)
+    return path[:120]
+
+
+def _denial_of(line: str) -> Optional[str]:
+    """None when ``line`` is not a refused operation; otherwise the masked path it names ("" when it names none)."""
+    if "PermissionError" not in line and "not permitted" not in line and "Permission denied" not in line:
+        return None
+    for shape in DENIAL_SHAPES:
+        found = shape.search(line)
+        if found:
+            return _mask_path(found.groupdict().get("path") or "")
+    return None
+
+
+def _scan_denials(log: Path) -> Optional[dict]:
+    """``{"count": n, "paths": [up to five distinct masked paths]}`` for the refused operations in ``log``, else None."""
+    count, paths = 0, []
+    try:
+        with open(log, errors="replace") as f:
+            for line in f:
+                found = _denial_of(line)
+                if found is None:
+                    continue
+                count += 1
+                if found and found not in paths and len(paths) < DENIAL_PATH_LIMIT:
+                    paths.append(found)
+    except OSError:
+        return None
+    return {"count": count, "paths": paths} if count else None
+
+
+def _denial_note(denials: Optional[dict], *, limit: int = DENIAL_STATUS_PATHS) -> str:
+    """Owner-facing fragment: ``⚠ 2 access denials (~/a.md, ~/b.md, …)``; empty when nothing was refused."""
+    if not denials:
+        return ""
+    count = denials["count"]
+    shown = denials["paths"][:limit]
+    where = f" ({', '.join(shown)}{', …' if len(denials['paths']) > limit else ''})" if shown else ""
+    return f"⚠ {count} access denial{'' if count == 1 else 's'}{where}"
 
 
 def _end_worker(proc: subprocess.Popen, *, politely: bool) -> None:
@@ -756,10 +1079,9 @@ def _monitor(dispatch_id: str) -> int:
         wake(dispatch_id, meta, -2, int(meta.get("chain_depth", 0)))
         return 0
     started = time.time()
-
-    # Initial notification — user knows worker is running
-    proj_name = Path(meta["project_path"]).name
-    say(f"▶ {meta['task_kind']} on {proj_name} ({backend}/{model}) — id {dispatch_id[-6:]}")
+    # BUG-038: one status line per dispatch, sent when it ends. There is no start line (the one who started the dispatch
+    # knows), and a timeout or crash is part of the end line instead of a message of its own.
+    problem: Optional[str] = None
 
     try:
         with open(d / "output.log", "w") as fout, open(d / "stderr.log", "w") as ferr:
@@ -776,7 +1098,7 @@ def _monitor(dispatch_id: str) -> int:
                     _end_worker(proc, politely=False)
                     ferr.write(f"\n[monitor] timeout after {limit}s\n")
                     exit_code = -1
-                    say(f"⏱ {meta['task_kind']} ({dispatch_id[-6:]}) — TIMEOUT after {limit}s")
+                    problem = f"timeout after {limit}s"
                     break
                 final = _final_result(d / "output.log")
                 if final is not None:
@@ -789,7 +1111,7 @@ def _monitor(dispatch_id: str) -> int:
     except Exception as e:
         (d / "stderr.log").write_text(f"[monitor] crash: {e}")
         exit_code = -2
-        say(f"❌ {meta['task_kind']} ({dispatch_id[-6:]}) — crashed: {e}")
+        problem = f"monitor crashed: {e}"
 
     duration = time.time() - started
     # Try to extract usage if backend=claude & last event in stream-json has usage
@@ -806,8 +1128,8 @@ def _monitor(dispatch_id: str) -> int:
                     usage = e["usage"]
                     reported_cost = e.get("total_cost_usd")
                     break
-        except Exception:
-            pass
+        except Exception as e:  # noqa: BLE001 — the run's cost is lost for this run, say so (BUG-043)
+            _log_wake_failure(WAKE_FAIL_LOG, f"usage of {dispatch_id} not read: {e.__class__.__name__}: {e}")
     est = cost_mod.estimate(backend, _model_key(backend, model),
                             usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0),
                             usage.get("output_tokens", 0))
@@ -829,6 +1151,10 @@ def _monitor(dispatch_id: str) -> int:
         "input_tokens": usage.get("input_tokens", 0),
         "output_tokens": usage.get("output_tokens", 0),
     }
+    denials = _scan_denials(d / "stderr.log")        # BUG-041: evidence beside the worker's own status, never instead of it
+    if denials:
+        result["denials"] = denials
+        meta["denials"] = denials
     (d / "result.json").write_text(json.dumps(result, indent=2))
 
     meta["status"] = "done" if exit_code == 0 else "failed"
@@ -836,14 +1162,23 @@ def _monitor(dispatch_id: str) -> int:
     (d / "meta.json").write_text(json.dumps(meta, indent=2))
 
     # Final notification with summary (factual line to Boris — always silent)
-    icon = "✅" if exit_code == 0 else "❌"
     cost_str = f" ~${est.estimated_usd:.2f}" if est.estimated_usd else ""
-    say(f"{icon} {meta['task_kind']} ({dispatch_id[-6:]}) done in {duration:.0f}s{cost_str}")
+    denial_str = f" — {_denial_note(denials)}" if denials else ""
+    if exit_code == 0:
+        say(f"✅ {meta['task_kind']} ({dispatch_id[-6:]}) done in {duration:.0f}s{cost_str}{denial_str}")
+    else:
+        say(f"❌ {meta['task_kind']} ({dispatch_id[-6:]}) FAILED — {problem or f'exit {exit_code}'} "
+            f"after {duration:.0f}s{cost_str}{denial_str}")
 
     # Wake the butler agent so it reacts / continues the goal autonomously.
     # Best-effort, bounded by CHAIN_DEPTH_CAP. Never affects the worker's exit.
     chain_depth = int(meta.get("chain_depth", 0))
-    wake(dispatch_id, meta, exit_code, chain_depth)
+    if wake(dispatch_id, meta, exit_code, chain_depth) == "sent":
+        # The butler session answers, so this is the moment to send the wakes that were dropped earlier (BUG-030).
+        try:
+            replay_pending_wakes()
+        except Exception as e:  # noqa: BLE001 — never affects the worker's exit
+            _log_wake_failure(WAKE_FAIL_LOG, f"replay of pending wakes failed: {e.__class__.__name__}: {e}")
     return 0
 
 
@@ -1071,6 +1406,7 @@ def _print_routes_help():
     print("    butler-dispatch wait   <dispatch_id> [timeout_sec]   (default 600)", file=sys.stderr)
     print("    butler-dispatch list   [n]   (default 10)", file=sys.stderr)
     print("    butler-dispatch kill   <dispatch_id>", file=sys.stderr)
+    print("    butler-dispatch replay-wakes [--json]   (retry dropped wakes once if < 24 h old; report the rest)", file=sys.stderr)
     print("\n  Task kinds:    " + ", ".join(ROUTES.keys()), file=sys.stderr)
     print("  Options:       --backend claude|codex  --model <name>  --timeout <sec>  --json", file=sys.stderr)
     print("\n  Routes:", file=sys.stderr)
@@ -1211,6 +1547,17 @@ def _main(argv: list[str]) -> int:
         except FileNotFoundError as e:
             sys.stderr.write(f"{e}\n"); return 1
         print(f"killed: {ok}")
+        return 0
+
+    if sub == "replay-wakes":
+        summary = replay_pending_wakes()
+        if "--json" in argv:
+            print(json.dumps(summary, indent=2))
+        else:
+            r = summary["reported"]
+            print(f"replayed {summary['replayed']}; not replayed: {r['stale']} older than 24 h, {r['unknown']} delivery "
+                  f"unknown, {r['failed_again']} failed again, {r['no_record']} no dispatch record"
+                  + ("; another replay is running" if summary["busy"] else ""))
         return 0
 
     # SYNC default — sub is a task_kind

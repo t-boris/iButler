@@ -1,7 +1,7 @@
 """Memory — remember + recall across vault, sessions, and tasks.
 
 Three storage planes, queried together:
-    1. Vault    — canonical long-term, Markdown files in /Users/boris/Documents/KnowledgeDB
+    1. Vault    — canonical long-term, Markdown files in ~/Documents/KnowledgeDB
     2. Sessions — OpenClaw jsonl logs at ~/.openclaw/agents/butler/sessions/*.jsonl
     3. Tasks    — Tasks/{Inbox,Active,Waiting,Done}.md (also in vault but indexed separately)
 
@@ -31,7 +31,7 @@ from typing import Iterable, Literal, Optional
 from lib import vault
 
 KNOWLEDGE_ROOT = "Knowledge"
-SESSIONS_DIR = Path("/Users/boris/.openclaw/agents/butler/sessions")
+SESSIONS_DIR = Path.home() / ".openclaw" / "agents" / "butler" / "sessions"
 
 # Butler-relevant vault subfolders (default search roots).
 # UIUC-CS/, UIUC-iMBA/, attachments/, course materials, etc. are excluded by

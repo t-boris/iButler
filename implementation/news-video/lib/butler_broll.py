@@ -17,7 +17,7 @@ from typing import Any
 
 import requests
 
-BROLL_DIR = Path("/Users/boris/.openclaw/workspace-butler") / "assets" / "broll"
+BROLL_DIR = Path.home() / ".openclaw" / "workspace-butler" / "assets" / "broll"
 MANIFEST_PATH = BROLL_DIR / "manifest.json"
 API = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "AIButlerNewsBroll/1.0 (personal news service; t.boris@gmail.com)"

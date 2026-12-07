@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .analysis import LocalAnalyzer
 from .conversation import Canceled, Tokens, REPLY_SCHEMA
-from .owner_request import OWNER, latest
+from .owner_request import latest, owner_id
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"}
 KINDS = {"show-camera", "show-screen", "find-image", "generate-image"}
@@ -309,8 +309,9 @@ class Visual:
             if not keep: output.unlink(missing_ok=True)
 
     def _deliver(self, key, token, generation):
+        owner = owner_id()
         target = str(self.service.config.get("telegram_target", "")).removeprefix("telegram:")
-        if target != OWNER: raise ValueError("only owner private Telegram allowed")
+        if target != owner: raise ValueError("only owner private Telegram allowed")
         rows = self.store.execute("SELECT * FROM visual_artifacts WHERE request_id=? ORDER BY created LIMIT 1", (key,))
         if not rows: return
         path = self.available(rows[0])
@@ -325,7 +326,7 @@ class Visual:
             from .delivery import Telegram
             labels = {"captured": "Снимок", "imported": "Найденный материал — возможное совпадение", "generated": "Создано локальной моделью, не фотография"}
             at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rows[0]["source_time"]))
-            receipt = Telegram(OWNER).send_image(path, labels[rows[0]["kind"]] + " · " + at, token=token)
+            receipt = Telegram(owner).send_image(path, labels[rows[0]["kind"]] + " · " + at, token=token)
             self.store.execute("INSERT INTO visual_receipts VALUES (?,?,?)", (key, receipt, self.service.clock()))
         except Exception:
             self.store.execute("UPDATE visual_requests SET state='delivery-uncertain' WHERE id=?", (key,));raise
