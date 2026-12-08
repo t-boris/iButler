@@ -75,6 +75,9 @@ def fake_workspace(root, dispatcher=None):
     source = substitute(source, 'OPENCLAW_BIN = "/opt/homebrew/bin/openclaw"', 'OPENCLAW_BIN = "/usr/bin/true"')
     source = substitute(source, "CODEX_BIN_CANDIDATES = [\n", f'CODEX_BIN_CANDIDATES = [\n    "{ws}/fake-backend",\n')
     source = substitute(source, "ALLOWED_PROJECT_ROOTS = [\n", f'ALLOWED_PROJECT_ROOTS = [\n    "{ws}/projects",\n')
+    source = source.replace('    str(Path.home() / "Projects"),\n', '    "~/Projects",\n')
+    source = source.replace('    str(Path.home() / "github.com"),\n', '    "~/github.com",\n')
+    source = source.replace('    str(WORKSPACE),\n', f'    "{ws}",\n')
     (ws / "lib/dispatch.py").write_text(source)
     cost = substitute_any(
         (INSTALLED / "lib/cost.py").read_text(),

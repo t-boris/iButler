@@ -29,6 +29,8 @@ class WorkTests(unittest.TestCase):
         # Only test dependencies/roots/command are substituted. The actual monitor
         # and its notification sites run unchanged; no owner project or CLI runs.
         source=source.replace(str(WORKSPACE),str(self.workspace))
+        source=source.replace('WORKSPACE  = Path.home() / ".openclaw" / "workspace-butler"',
+                              f'WORKSPACE  = Path({str(self.workspace)!r})')
         source+='\nALLOWED_PROJECT_ROOTS = '+repr([str(self.project.parent)])+'\n'
         source+='''
 def _build_command(backend, model, prompt, *, streaming):
