@@ -342,6 +342,26 @@ class LocalAnalyzer:
         finally:
             conn.close()
 
+    def unload(self):
+        """Evict local model weights from Ollama while idle; never include observed input."""
+        if not isinstance(self.model, str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", self.model) or "cloud" in self.model.lower():
+            return False
+        with self.lock:
+            if self.operations:
+                return False
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", "/api/generate",
+                         json.dumps({"model": self.model, "prompt": "", "stream": False, "keep_alive": 0}),
+                         {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            response.read(65536)
+            return response.status == 200
+        except (OSError, ValueError, http.client.HTTPException):
+            return False
+        finally:
+            conn.close()
+
     def generate_json(self, prompt, schema, *, images=(), token=None, options=None, on_partial=None):
         started = time.monotonic()
         self.diagnostic={"stage":"local-readiness","images":len(images),"prompt_characters":len(prompt),

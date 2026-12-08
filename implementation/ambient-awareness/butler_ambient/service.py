@@ -1034,6 +1034,8 @@ class Service:
                 self._invalidate("owner-paused")
                 self.gate.enable(args["value"], now)
                 self.store.set("enabled", args["value"])
+                if self.voice is not None and hasattr(self.voice, "on_observation_toggled"):
+                    self.voice.on_observation_toggled(args["value"], now=now)
                 if self.core_link is not None:
                     self.core_link.feedback("resume" if args["value"] else "full_pause", {"modality": "video+audio", "by": "owner"})
                 return self.status()
@@ -1043,6 +1045,8 @@ class Service:
                 self.store.set("single_user_local", False)
                 if args["id"]=="owner":
                     self.archive.invalidate();self.gate.enable(False,now);self.store.set("enabled",False)
+                    if self.voice is not None and hasattr(self.voice, "on_observation_toggled"):
+                        self.voice.on_observation_toggled(False, now=now)
                 self._invalidate("consent-revoked")
                 if self.core_link is not None:
                     self.core_link.feedback("consent_revoked", {"participant": "owner" if args["id"] == "owner" else "guest"})
@@ -1107,6 +1111,8 @@ class Service:
                 if args.get("voice_enabled") is False and self.voice is not None:
                     self.disclosures.cancel()
                     self.voice.cancel(stop_worker=True)
+                elif args.get("voice_enabled") is True and self.voice is not None and hasattr(self.voice, "wake_warm"):
+                    self.voice.wake_warm()
                 if "face_wake_dialogue" in args:
                     self.dialogue_gate.invalidate()
                     if self.voice is not None: self.voice.cancel()

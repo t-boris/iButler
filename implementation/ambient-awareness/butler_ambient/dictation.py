@@ -51,6 +51,11 @@ class Dictation:
         self.stop_boundary_pending = False
         self.capture, self.own, self.last_polled = None, False, None
 
+    def _note_voice_activity(self):
+        note = getattr(getattr(self.service, "voice", None), "note_activity", None)
+        if callable(note):
+            note()
+
     # -- the panel's commands ---------------------------------------------------------------
 
     def start(self):
@@ -58,6 +63,7 @@ class Dictation:
             self._advance()
             if self.state == "listening":
                 self.last_polled = self.service.clock()
+                self._note_voice_activity()
                 return self._view()
             self._reset()
             self.serial += 1
@@ -74,8 +80,10 @@ class Dictation:
                     return self._view()
                 self.state, self.armed_at, self.last_polled = "listening", now, now
                 self.partial_text = "Включаю микрофон…"
+                self._note_voice_activity()
                 return self._view()
             self.state, self.armed_at, self.last_polled = "listening", now, now
+            self._note_voice_activity()
             boundary = getattr(self.service.listening, 'begin_dictation', None)
             if callable(boundary): boundary(self.id)
             return self._view()
@@ -101,6 +109,7 @@ class Dictation:
             self._advance()
             if self.state == "listening":
                 self.last_polled = self.service.clock()
+                self._note_voice_activity()
                 if self.stopping_at is None:
                     if self.own:
                         self._begin_stop()
@@ -134,6 +143,7 @@ class Dictation:
             elif session is not None:
                 return False
             text = text.strip()
+            self._note_voice_activity()
             if text:
                 self.text = (self.text + " " + text).strip()[:MAX_TEXT]       # separate utterances: no boundary merging
                 self.last_text_at = self.service.clock()
