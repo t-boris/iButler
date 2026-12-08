@@ -626,6 +626,31 @@ class GatewayControlTest(CoreCase):
         with self.assertRaises(gateway.GatewayUnavailable):
             control.running_jobs()
 
+    def test_running_jobs_falls_back_to_openclaw_sqlite_on_2026_12(self):
+        import sqlite3
+        db_path = self.tmp / "state" / "openclaw.sqlite"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE cron_jobs (job_id TEXT PRIMARY KEY, state_json TEXT NOT NULL)")
+        conn.execute("INSERT INTO cron_jobs VALUES (?, ?)", ("job-running", json.dumps({"runningAtMs": 1796698800004})))
+        conn.execute("INSERT INTO cron_jobs VALUES (?, ?)", ("job-idle", json.dumps({"lastStatus": "ok"})))
+        conn.commit()
+        conn.close()
+        control = gateway.GatewayControl(
+            executable="openclaw",
+            cron_state=self.tmp / "cron" / "jobs-state.json",
+            openclaw_db=db_path,
+        )
+        self.assertEqual(control.running_jobs(), ["job-running"])
+
+        # Corrupt JSON inside sqlite fails closed with GatewayUnavailable.
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("UPDATE cron_jobs SET state_json = '{bad' WHERE job_id = 'job-idle'")
+        conn.commit()
+        conn.close()
+        with self.assertRaises(gateway.GatewayUnavailable):
+            control.running_jobs()
+
 
 if __name__ == "__main__":
     import unittest

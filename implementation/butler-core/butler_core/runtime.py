@@ -10,7 +10,8 @@ scripts and installed workspace scripts share a single source for:
 Resolution precedence for each value:
 1. Environment variable override (``BUTLER_NODE_BIN``, ``BUTLER_OWNER_TELEGRAM_ID``);
 2. ``runtime.json`` (schema 1);
-3. Safe dynamic discovery (newest ``~/.nvm/versions/node/v22.*/bin`` then standard PATH
+3. Safe dynamic discovery (newest OpenClaw-compatible ``~/.nvm/versions/node`` —
+   ``v24.16+``/``v26.1+`` first, then legacy ``v22.*`` — then standard PATH
    locations for Node; single-owner ``allowFrom`` in ``~/.openclaw/openclaw.json`` for the
    owner Telegram id).
 """
@@ -26,7 +27,7 @@ from typing import Mapping
 
 SCHEMA = 1
 _TELEGRAM_ID_RE = re.compile(r"-?[0-9]{5,20}")
-_NVM_V22_RE = re.compile(r"^v22\.(\d+)(?:\.(\d+))?$")
+_NVM_VERSION_RE = re.compile(r"^v(\d+)\.(\d+)(?:\.(\d+))?$")
 _MAX_RUNTIME_BYTES = 65536
 _MAX_OPENCLAW_BYTES = 2 * 1024 * 1024
 
@@ -95,20 +96,34 @@ def _is_executable(path: Path) -> bool:
     return path.is_file() and os.access(path, os.X_OK)
 
 
-def _nvm_node_v22_bins(home: Path) -> list[Path]:
+def _nvm_node_rank(name: str) -> tuple[int, int, int, int] | None:
+    match = _NVM_VERSION_RE.fullmatch(name)
+    if not match:
+        return None
+    major = int(match.group(1))
+    minor = int(match.group(2))
+    patch = int(match.group(3) or 0)
+    if (major == 24 and minor >= 16) or (major == 26 and minor >= 1):
+        return (2, major, minor, patch)
+    if major == 22:
+        return (1, major, minor, patch)
+    return None
+
+
+def _nvm_node_bins(home: Path) -> list[Path]:
     root = home / ".nvm/versions/node"
     try:
         entries = list(root.iterdir())
     except OSError:
         return []
-    found: list[tuple[tuple[int, int], Path]] = []
+    found: list[tuple[tuple[int, int, int, int], Path]] = []
     for entry in entries:
-        match = _NVM_V22_RE.fullmatch(entry.name)
-        if not match:
+        rank = _nvm_node_rank(entry.name)
+        if rank is None:
             continue
         bin_dir = entry / "bin"
         if _is_executable(bin_dir / "node"):
-            found.append(((int(match.group(1)), int(match.group(2) or 0)), bin_dir))
+            found.append((rank, bin_dir))
     found.sort(key=lambda item: item[0], reverse=True)
     return [bin_dir for _, bin_dir in found]
 
@@ -126,7 +141,7 @@ def node_bin_dir(*, home: Path | None = None, config: Path | None = None,
     if configured is not None and _is_executable(configured / "node"):
         return configured
 
-    for candidate in _nvm_node_v22_bins(base):
+    for candidate in _nvm_node_bins(base):
         return candidate
 
     for candidate in (base / ".openclaw/tools/node/bin", base / ".nvm/current/bin"):

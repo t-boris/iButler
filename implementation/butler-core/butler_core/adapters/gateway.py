@@ -6,12 +6,15 @@ the watchdog itself only sees three callables, so its decisions are testable wit
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 from pathlib import Path
+from urllib.parse import quote
 
 from .openclaw import OPENCLAW, run
 
 CRON_STATE = Path.home() / ".openclaw" / "cron" / "jobs-state.json"
+OPENCLAW_STATE_DB = Path.home() / ".openclaw" / "state" / "openclaw.sqlite"
 STATUS_TIMEOUT = 30
 RESTART_TIMEOUT = 120
 
@@ -44,8 +47,14 @@ def running_ids(node, name="", found=None):
 
 
 class GatewayControl:
-    def __init__(self, executable=OPENCLAW, runner=subprocess.run, cron_state=CRON_STATE):
+    def __init__(self, executable=OPENCLAW, runner=subprocess.run, cron_state=CRON_STATE, openclaw_db=None):
         self.executable, self.runner, self.cron_state = executable, runner, Path(cron_state)
+        if openclaw_db is not None:
+            self.openclaw_db = Path(openclaw_db)
+        elif Path(cron_state) == CRON_STATE:
+            self.openclaw_db = OPENCLAW_STATE_DB
+        else:
+            self.openclaw_db = self.cron_state.parent.parent / "state" / "openclaw.sqlite"
 
     def status(self):
         """``openclaw channels status --json`` as a dict; GatewayUnavailable when it cannot be obtained."""
@@ -70,11 +79,33 @@ class GatewayControl:
             return {"ok": False, "detail": f"openclaw exit {result.returncode}"}
         return {"ok": True, "detail": "restarted"}
 
+    def _running_jobs_from_sqlite(self):
+        uri = f"file:{quote(str(self.openclaw_db.resolve()), safe='/')}?mode=ro"
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=5)
+            try:
+                rows = conn.execute("SELECT job_id, state_json FROM cron_jobs").fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error as error:
+            raise GatewayUnavailable(f"openclaw sqlite unreadable: {error.__class__.__name__}") from None
+        found = []
+        for job_id, raw_state in rows:
+            try:
+                parsed = json.loads(raw_state) if raw_state else {}
+            except ValueError:
+                raise GatewayUnavailable("openclaw sqlite cron state is not valid JSON") from None
+            if isinstance(parsed, dict) and parsed.get("runningAtMs"):
+                found.append(str(job_id or "?"))
+        return found
+
     def running_jobs(self):
-        """Cron jobs running right now. No state file means no jobs; an unreadable one is reported, not guessed."""
+        """Cron jobs running right now (supports both legacy jobs-state.json and 2026.12+ openclaw.sqlite)."""
         try:
             text = self.cron_state.read_text()
         except FileNotFoundError:
+            if self.openclaw_db.is_file():
+                return self._running_jobs_from_sqlite()
             return []
         except OSError as error:
             raise GatewayUnavailable(f"cron state unreadable: {error.__class__.__name__}") from None

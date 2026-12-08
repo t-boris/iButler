@@ -1,7 +1,7 @@
 {
   "id": "butler-core-bridge",
   "name": "Butler Core Bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Admits managed Telegram messages to the local butler-core before dispatch, sets the receipt reaction after persistence and reports agent turn lifecycle and sent replies.",
   "activation": {
     "onStartup": true

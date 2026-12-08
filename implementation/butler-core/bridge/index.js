@@ -6,13 +6,12 @@
 import os from "node:os";
 import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { resolveTelegramAccount } from "openclaw/plugin-sdk/telegram-account";
 import { createBridge } from "./lib/bridge.js";
 import { callCore } from "./lib/core.js";
 import { isGatewayProcess } from "./lib/process.js";
-import { setReaction } from "./lib/telegram.js";
+import { resolveTelegramToken, setReaction } from "./lib/telegram.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const SHARED = Symbol.for("butler-core-bridge");
 
 function processInstance() {
@@ -41,7 +40,7 @@ export default definePluginEntry({
     const react = ({ account, chatId, messageId, emoji }) => {
       let token = "";
       try {
-        token = resolveTelegramAccount({ cfg: api.runtime.config.current(), accountId: account })?.token ?? "";
+        token = resolveTelegramToken(api.runtime.config.current(), account);
       } catch {
         return Promise.resolve({ ok: false, reason: "token unavailable" });
       }

@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { createBridge } from "../lib/bridge.js";
 import { CoreUnavailable, callCore } from "../lib/core.js";
-import { setReaction } from "../lib/telegram.js";
+import { resolveTelegramToken, setReaction } from "../lib/telegram.js";
 
 const CONFIG = { accounts: { butler: { receipt: "👌" }, "tetyana-dyck": { receipt: "👌" } }, timeout_ms: 1200 };
 const SESSION = "agent:butler:telegram:direct:1000001";
@@ -158,15 +158,104 @@ test("reaction request shape and failures", async () => {
   assert.equal(offline.reason, "network");
 });
 
+test("resolveTelegramToken resolves plain strings, account lookup, and channel fallback", () => {
+  const cfg = {
+    channels: {
+      telegram: {
+        botToken: "  000:channel-token  ",
+        accounts: {
+          butler: { botToken: " 123:butler-token\n" },
+        },
+      },
+    },
+  };
+  assert.equal(resolveTelegramToken(cfg, "butler", {}), "123:butler-token");
+  assert.equal(resolveTelegramToken(cfg, "default", {}), "000:channel-token");
+  assert.equal(resolveTelegramToken(cfg, undefined, {}), "000:channel-token");
+  assert.equal(resolveTelegramToken({ channels: { telegram: { botToken: "  999:top  " } } }, "butler", {}), "999:top");
+});
+
+test("resolveTelegramToken resolves env SecretRef objects and ${VAR} placeholders", () => {
+  const cfg = {
+    channels: {
+      telegram: {
+        accounts: {
+          butler: { botToken: { source: "env", id: "BUTLER_TOKEN" } },
+          secondary: { botToken: "${SECONDARY_TOKEN}" },
+          unsupported: { botToken: { source: "file", id: "IGNORED" } },
+          missingPlaceholder: { botToken: "${UNSET_TOKEN}" },
+        },
+      },
+    },
+  };
+  const env = { BUTLER_TOKEN: " 111:secret-ref \n", SECONDARY_TOKEN: " 222:placeholder " };
+  assert.equal(resolveTelegramToken(cfg, "butler", env), "111:secret-ref");
+  assert.equal(resolveTelegramToken(cfg, "secondary", env), "222:placeholder");
+  assert.equal(resolveTelegramToken(cfg, "unsupported", env), "");
+  assert.equal(resolveTelegramToken(cfg, "missingPlaceholder", env), "");
+});
+
+test("resolveTelegramToken reads tokenFile and handles unreadable or missing files", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bcb-token-"));
+  try {
+    const tokenPath = path.join(dir, "bot.token");
+    fs.writeFileSync(tokenPath, "  333:from-file\n", "utf8");
+    const cfg = {
+      channels: {
+        telegram: {
+          accounts: {
+            butler: { tokenFile: tokenPath },
+            broken: { tokenFile: path.join(dir, "missing.token") },
+          },
+        },
+      },
+    };
+    assert.equal(resolveTelegramToken(cfg, "butler", {}), "333:from-file");
+    assert.equal(resolveTelegramToken(cfg, "broken", {}), "");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveTelegramToken falls back to TELEGRAM_BOT_TOKEN only for default or omitted account", () => {
+  const env = { TELEGRAM_BOT_TOKEN: "  444:env-default  " };
+  assert.equal(resolveTelegramToken({}, "default", env), "444:env-default");
+  assert.equal(resolveTelegramToken({}, undefined, env), "444:env-default");
+  assert.equal(resolveTelegramToken(null, "", env), "444:env-default");
+  assert.equal(resolveTelegramToken({}, "butler", env), "");
+  assert.equal(resolveTelegramToken({}, "default", {}), "");
+});
+
+function parseOpenClawVersion(raw) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(raw ?? "").trim());
+  assert.ok(match, `unexpected OpenClaw version: ${raw}`);
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareVersions(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
 const argv = process.argv;
 
 test("the plugin registers its hooks on the installed OpenClaw host and re-registers idempotently", async (t) => {
-  const host = "/opt/homebrew/lib/node_modules/openclaw/package.json";
-  if (!fs.existsSync(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "node_modules", "openclaw"))) {
+  const bridgeRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+  const localHost = path.join(bridgeRoot, "node_modules", "openclaw", "package.json");
+  const host = fs.existsSync(localHost) ? localHost : "/opt/homebrew/lib/node_modules/openclaw/package.json";
+  if (!fs.existsSync(path.join(bridgeRoot, "node_modules", "openclaw"))) {
     t.skip("node_modules/openclaw link is created at deployment");
     return;
   }
-  assert.equal(JSON.parse(fs.readFileSync(host, "utf8")).version, "2026.5.27");
+  const bridgePkg = JSON.parse(fs.readFileSync(path.join(bridgeRoot, "package.json"), "utf8"));
+  const minVersion = String(bridgePkg.peerDependencies?.openclaw ?? "").replace(/^>=\s*/, "");
+  const hostVersion = JSON.parse(fs.readFileSync(host, "utf8")).version;
+  assert.ok(
+    compareVersions(parseOpenClawVersion(hostVersion), parseOpenClawVersion(minVersion)) >= 0,
+    `expected OpenClaw >= ${minVersion}, got ${hostVersion}`,
+  );
   const plugin = (await import("../index.js")).default;
   assert.equal(plugin.id, "butler-core-bridge");
   t.after(() => (process.argv = argv));

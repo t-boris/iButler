@@ -2,6 +2,14 @@
 
 Semantic versioning per package (DEC-040). Each entry names the migration wave and the decisions it implements.
 
+## 0.21.0 — 2026-12-08 (OpenClaw v2026.12.4 gateway upgrade, Node 24 runtime, SQLite cron, bridge 0.1.1)
+
+- `openclaw-gateway-upgrade-with-a-patch-inventory` (`REQ-001`–`REQ-003`, `DEC-001`–`DEC-003`):
+  - `butler-core-bridge` `0.1.1` (`bridge/index.js`, `bridge/lib/telegram.js`): remove retired `openclaw/plugin-sdk/telegram-account` import in favor of local `resolveTelegramToken()` compatible with OpenClaw `v2026.12.4` and `v2026.5.27`.
+  - Node 24/26 runtime discovery (`butler_core/runtime.py`, `native/launcher.swift`): prefer Tier 1 NVM Node `v24.16+` / `v26.1+` over Tier 2 `v22.*` so `openclaw@2026.12.4` runs cleanly without Homebrew dylib breakage.
+  - `GatewayControl.running_jobs()` (`butler_core/adapters/gateway.py`): add read-only fallback to `~/.openclaw/state/openclaw.sqlite` (`cron_jobs.state_json`) when legacy `cron/jobs-state.json` has been migrated to SQLite in `v2026.12.4`.
+  - Companion gateway upgrade tooling (`implementation/gateway-upgrade/`), updated WhatsApp passive/ghost patch (`implementation/whatsapp-ingest/` for `v2026.12.4` `dist/.setup/` layout), and Architecture v2 Phase 0 documentation updates. Tests: `tests/test_runtime_config.py`, `tests/test_channel_watchdog.py`, `bridge/test/bridge.test.js`, `implementation/gateway-upgrade/tests/`, `implementation/whatsapp-ingest/tests/`.
+
 ## 0.20.1 — 2026-12-07 (vault pre-image, zero-token maintenance, startup & inbox growth)
 
 - BUG-044: guard vault reconciliation against overwriting later edits with stale content. `VaultAdapter.reconcile` now returns `UNKNOWN` when `core-check` reports `unknown` or `pre_image_matches: false` (and applies defense-in-depth for unpatched `edit` writes without verified pre-image). Ships assertion-guarded patch `workspace/patches/vault_reconcile_preimage.py` for installed `lib/vault.py` (orthogonal to BUG-035) that records target `pre_image` (`exists`, `sha256`) in `write_spec()` and checks it in `core_check()`. Tests: `tests/test_vault_reconcile_patch.py`.

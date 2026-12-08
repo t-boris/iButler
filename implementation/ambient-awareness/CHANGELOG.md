@@ -1,5 +1,9 @@
 # Changelog — butler-ambient
 
+## 0.12.9 — 2026-12-08 (OpenClaw v2026.12.4 Node 24/26 runtime preference)
+
+- `openclaw-gateway-upgrade-with-a-patch-inventory`: update NVM discovery in `butler_ambient/runtime_config.py` and `butler_ambient/native/launcher.swift` to prefer Node `v24.16+` / `v26.1+` over `v22.*` for OpenClaw `v2026.12.4`, and place the resolved `node_bin` before `/opt/homebrew/bin` on `PATH` in `launcher.swift`. Tests: `tests/test_runtime_config.py`.
+
 ## 0.12.8 — 2026-12-07 (paused idle worker unload)
 
 - BUG-042: add configurable idle unloading (`paused_idle_unload_seconds`, default 1800 s; `<= 0` disables) while observation is paused (`conversation.py`, `transcriber.py`, `analysis.py`, `dictation.py`, `service.py`). After the idle grace period (with no active turn, dictation, or in-flight request), `ResidentWhisper.unload()` stops `whisper-server` without setting `ended`, `LocalAnalyzer.unload()` evicts local Ollama weights via `keep_alive: 0` on numeric loopback, and the Qwen3-TTS `voice_worker.py` is stopped (and is no longer spawned while `voice_enabled` is false or when starting already paused). Dictation lazily reloads ASR on demand and resets the idle timer; resuming observation immediately wakes `_warm()`. Tests: `tests/test_paused_idle_unload.py`.

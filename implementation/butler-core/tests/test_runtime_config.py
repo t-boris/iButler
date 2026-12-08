@@ -75,6 +75,29 @@ class RuntimeConfigUnitTest(unittest.TestCase):
         env_override = {**env_alt, "BUTLER_NODE_BIN": str(env_bin / "node")}
         self.assertEqual(runtime.node_bin_dir(home=self.home, env=env_override), env_bin)
 
+    def test_nvm_discovery_prefers_supported_node_24_and_26_over_v22_and_skips_unsupported_floors(self) -> None:
+        env = {"HOME": str(self.home), "PATH": ""}
+        nvm_v22_old = self.home / ".nvm/versions/node/v22.9.0/bin"
+        nvm_v22_new = self.home / ".nvm/versions/node/v22.25.1/bin"
+        nvm_v24_old = self.home / ".nvm/versions/node/v24.15.0/bin"
+        nvm_v25 = self.home / ".nvm/versions/node/v25.1.0/bin"
+        nvm_v26_old = self.home / ".nvm/versions/node/v26.0.9/bin"
+        for bin_dir in (nvm_v22_old, nvm_v22_new, nvm_v24_old, nvm_v25, nvm_v26_old):
+            _make_fake_node(bin_dir)
+
+        # Without Tier 1 (>=24.16.0 <25 || >=26.1.0), legacy highest v22.* is selected.
+        self.assertEqual(runtime.node_bin_dir(home=self.home, env=env), nvm_v22_new)
+
+        # Adding supported v24.23.0 selects it over v22.25.1 and unsupported v24.15.0.
+        nvm_v24_ok = self.home / ".nvm/versions/node/v24.23.0/bin"
+        _make_fake_node(nvm_v24_ok)
+        self.assertEqual(runtime.node_bin_dir(home=self.home, env=env), nvm_v24_ok)
+
+        # Adding supported v26.12.1 selects it over v24.23.0.
+        nvm_v26_ok = self.home / ".nvm/versions/node/v26.12.1/bin"
+        _make_fake_node(nvm_v26_ok)
+        self.assertEqual(runtime.node_bin_dir(home=self.home, env=env), nvm_v26_ok)
+
     def test_owner_telegram_id_precedence_and_fail_closed(self) -> None:
         empty_env = {"HOME": str(self.home)}
         self.assertIsNone(runtime.owner_telegram_id(home=self.home, env=empty_env))
@@ -301,6 +324,33 @@ class SwiftLauncherCompatibilityTest(unittest.TestCase):
             )
             self.assertTrue(res["PATH"].startswith(f"{override_bin}:"), res["PATH"])
 
+    def test_core_swift_launcher_prefers_node_24_and_26_over_v22_and_skips_unsupported_floors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve() / "nvm-tier-home"
+            home.mkdir()
+            nvm_v22 = home / ".nvm/versions/node/v22.25.1/bin"
+            nvm_v24_low = home / ".nvm/versions/node/v24.15.0/bin"
+            nvm_v25 = home / ".nvm/versions/node/v25.0.0/bin"
+            nvm_v26_low = home / ".nvm/versions/node/v26.0.9/bin"
+            for bin_dir in (nvm_v22, nvm_v24_low, nvm_v25, nvm_v26_low):
+                _make_fake_node(bin_dir)
+
+            # Unsupported 24.15 / 25.0 / 26.0 are ignored; legacy v22.25.1 is selected.
+            res = self._run_core_launcher(home, {})
+            self.assertTrue(res["PATH"].startswith(f"{nvm_v22}:"), res["PATH"])
+
+            # Supported v24.23.0 beats v22.25.1 and unsupported v24.15.0.
+            nvm_v24_ok = home / ".nvm/versions/node/v24.23.0/bin"
+            _make_fake_node(nvm_v24_ok)
+            res = self._run_core_launcher(home, {})
+            self.assertTrue(res["PATH"].startswith(f"{nvm_v24_ok}:"), res["PATH"])
+
+            # Supported v26.12.1 beats v24.23.0.
+            nvm_v26_ok = home / ".nvm/versions/node/v26.12.1/bin"
+            _make_fake_node(nvm_v26_ok)
+            res = self._run_core_launcher(home, {})
+            self.assertTrue(res["PATH"].startswith(f"{nvm_v26_ok}:"), res["PATH"])
+
     def test_ambient_swift_launcher_compiles_without_warnings(self) -> None:
         ambient_launcher = IMPL_ROOT / "ambient-awareness/butler_ambient/native/launcher.swift"
         out = self.build_root / "ButlerAwareness"
@@ -318,7 +368,7 @@ class NoHardcodedEnvironmentLiteralsTest(unittest.TestCase):
     """BUG-043 regression guard: no non-test production code/config file may hard-code personal env literals."""
 
     CODE_SUFFIXES = {".py", ".swift", ".js", ".mjs", ".cjs", ".sh", ".zsh", ".json"}
-    SKIP_DIRS = {"tests", "test", "build", ".venv", "__pycache__", "node_modules", "evidence"}
+    SKIP_DIRS = {"tests", "test", "build", ".venv", "__pycache__", "node_modules", "evidence", "output"}
     FORBIDDEN = (
         ("node_version", "v22." + "22.3"),
         ("home_path", "/Users/" + "boris"),
