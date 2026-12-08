@@ -46,6 +46,11 @@ jobs:
         run: |
           python -m unittest discover -s implementation/whatsapp-ingest/tests -v
           node --test implementation/whatsapp-ingest/tests/ingest-only.test.mjs
+      - name: Gateway hardening and upgrade tests
+        run: |
+          python -m unittest discover -s implementation/gateway-hardening/tests -v
+          python -m unittest discover -s implementation/gateway-upgrade/tests -v
+          node --test implementation/gateway-upgrade/tests/webhook-transform.test.mjs
       - name: Build core release
         working-directory: implementation/butler-core
         run: make build PYTHON=python
