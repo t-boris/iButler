@@ -42,7 +42,8 @@ ALLOWED = {
     "service": None,     # composition root
     "cli": None,         # interface; wires the daemon
     "daemon": None,
-    "__init__": set(),
+    "_build_info": set(),
+    "__init__": {"_build_info"},
 }
 ADAPTER_ALLOWED = {"contracts", "adapters", "runtime"}
 

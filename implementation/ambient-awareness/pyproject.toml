@@ -24,4 +24,4 @@ butler-ambient = "butler_ambient.cli:main"
 include = ["butler_ambient*"]
 
 [tool.setuptools.package-data]
-butler_ambient = ["native/*.swift", "assets/*.wav", "assets/*.icns", "assets/*.js", "assets/*.html", "assets/*.json", "assets/*.svg"]
+butler_ambient = ["native/*.swift", "assets/*.wav", "assets/*.icns", "assets/*.js", "assets/*.html", "assets/*.json", "assets/*.svg", "_release.json"]
