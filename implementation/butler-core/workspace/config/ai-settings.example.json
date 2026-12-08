@@ -1,0 +1,40 @@
+{
+  "routes": {
+    "code": {
+      "backend": "codex",
+      "model": "gpt-6.1-sol"
+    },
+    "review": {
+      "backend": "codex",
+      "model": "gpt-6.1-terra"
+    },
+    "tests": {
+      "backend": "codex",
+      "model": "gpt-6.1-terra"
+    },
+    "curate": {
+      "backend": "codex",
+      "model": "gpt-6.1-sol"
+    },
+    "classify": {
+      "backend": "codex",
+      "model": "gpt-6.1-sol"
+    },
+    "news": {
+      "backend": "codex",
+      "model": "gpt-6.1-sol"
+    },
+    "video": {
+      "backend": "codex",
+      "model": "gpt-6.1-terra"
+    },
+    "research": {
+      "backend": "codex",
+      "model": "gpt-6.1-sol"
+    }
+  },
+  "executables": {
+    "claude": "{{HOME}}/.local/bin/claude",
+    "codex": "{{HOME}}/.nvm/current/bin/codex"
+  }
+}

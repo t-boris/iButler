@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "providers": {
+    "codex": {
+      "models": [
+        {
+          "id": "gpt-6.2-sol",
+          "name": "GPT-6.2-Sol",
+          "aliases": []
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "name": "GPT-6.2-Astra",
+          "aliases": []
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra",
+          "aliases": []
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "name": "GPT-6.1-Sol",
+          "aliases": []
+        },
+        {
+          "id": "gpt-6-astra",
+          "name": "GPT-6-Astra",
+          "aliases": []
+        },
+        {
+          "id": "gpt-6-sol",
+          "name": "GPT-6-Sol",
+          "aliases": []
+        },
+        {
+          "id": "gpt-6-luna",
+          "name": "GPT-6-Luna",
+          "aliases": []
+        },
+        {
+          "id": "gpt-5.6-luna",
+          "name": "GPT-5.6-Luna",
+          "aliases": []
+        }
+      ],
+      "fetched_at": 1796731572.302134,
+      "attempted_at": 1796731572.302131,
+      "error": null,
+      "source": "OpenAI \u00b7 Codex model/list (CLI may cache its catalog)"
+    },
+    "claude": {
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "name": "Default (recommended)",
+          "aliases": [
+            "default",
+            "opus"
+          ]
+        },
+        {
+          "id": "claude-fable-5-2",
+          "name": "Fable 5.2",
+          "aliases": [
+            "fable"
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "name": "Sonnet 5.5",
+          "aliases": [
+            "sonnet"
+          ]
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Haiku 5.5",
+          "aliases": [
+            "haiku"
+          ]
+        },
+        {
+          "id": "claude-fable-5-1",
+          "name": "Fable 5.1",
+          "aliases": []
+        },
+        {
+          "id": "claude-haiku-4-5-20251001",
+          "name": "Haiku 4.5",
+          "aliases": []
+        },
+        {
+          "id": "claude-sonnet-5",
+          "name": "Sonnet 5",
+          "aliases": []
+        },
+        {
+          "id": "claude-opus-5",
+          "name": "Opus 5",
+          "aliases": []
+        },
+        {
+          "id": "claude-fable-5",
+          "name": "Fable 5",
+          "aliases": []
+        },
+        {
+          "id": "claude-opus-4-8",
+          "name": "Opus 4.8",
+          "aliases": []
+        },
+        {
+          "id": "claude-opus-4-7",
+          "name": "Opus 4.7",
+          "aliases": []
+        },
+        {
+          "id": "claude-opus-4-6",
+          "name": "Opus 4.6",
+          "aliases": []
+        },
+        {
+          "id": "claude-sonnet-4-6",
+          "name": "Sonnet 4.6",
+          "aliases": []
+        }
+      ],
+      "fetched_at": 1796731573.06385,
+      "attempted_at": 1796731573.0638468,
+      "error": null,
+      "source": "Anthropic \u00b7 Claude initialize models (CLI/account catalog)"
+    }
+  },
+  "runtime": {
+    "models": [
+      "openai/gpt-6.2-astra",
+      "openai/gpt-6.2-sol",
+      "openai/gpt-6-astra",
+      "openai/gpt-6.1-sol",
+      "openai/gpt-6.1-terra",
+      "openai/gpt-6-sol",
+      "openai/gpt-6-luna",
+      "openai/gpt-5.6-luna",
+      "anthropic/claude-sonnet-5",
+      "anthropic/claude-fable-5-1",
+      "anthropic/claude-fable-5",
+      "anthropic/claude-opus-5",
+      "anthropic/claude-opus-4-8",
+      "anthropic/claude-opus-4-6",
+      "anthropic/claude-opus-4-7",
+      "anthropic/claude-sonnet-4-6"
+    ],
+    "fetched_at": 1796731578.844109,
+    "error": null,
+    "source": "OpenClaw provider registry \u00b7 runtime compatibility"
+  }
+}

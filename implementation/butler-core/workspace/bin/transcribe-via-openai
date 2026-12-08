@@ -1,0 +1,68 @@
+#!/bin/zsh
+# transcribe-via-openai — invoked by openclaw for inbound audio messages.
+# Reads the audio file at $1, POSTs to OpenAI's whisper API, prints transcription to stdout.
+# API key sourced from ~/.openclaw/openclaw.json:skills.entries.openai-whisper-api.apiKey
+# (or from $OPENAI_WHISPER_API_KEY if set).
+#
+# Configured as: tools.audio.transcription.command = [".../transcribe-via-openai", "{{MediaPath}}"]
+set -e
+
+MEDIA_PATH="$1"
+if [ -z "$MEDIA_PATH" ]; then
+  echo "ERROR: media path argument missing" >&2
+  exit 2
+fi
+if [ ! -f "$MEDIA_PATH" ]; then
+  echo "ERROR: media file not found: $MEDIA_PATH" >&2
+  exit 3
+fi
+
+KEY="${OPENAI_WHISPER_API_KEY:-$(python3 -c "
+import json
+try:
+    import os; d = json.load(open(os.path.expanduser('~/.openclaw/openclaw.json')))
+    print(d['skills']['entries']['openai-whisper-api']['apiKey'])
+except: pass
+")}"
+
+if [ -z "$KEY" ]; then
+  echo "ERROR: no OpenAI Whisper API key (check skills.openai-whisper-api.apiKey in openclaw.json)" >&2
+  exit 4
+fi
+
+# butler-core path (W5): while the `exports` scenario is switched on, sending the voice
+# note to OpenAI is an export operation; the core checks the grant and records it first.
+# Refused or unreachable core → no transcription and no upload (DEC-061).
+CORE="$HOME/.openclaw/tools/butler-core/bin/butler-core"
+if [ -x "$CORE" ] && "$CORE" switched exports 2>/dev/null; then
+  SHA=$(shasum -a 256 "$MEDIA_PATH" | cut -c1-64)
+  BYTES=$(stat -f %z "$MEDIA_PATH")
+  STATE=$("$CORE" --json execute --kind export.voice-note --persona butler --target openai:whisper \
+    --params "{\"bytes\": ${BYTES}, \"sha256\": \"${SHA}\"}" --key "voice-note:${SHA}" --timeout 30 2>/dev/null \
+    | python3 -c "import sys,json
+try: print(json.load(sys.stdin).get('state',''))
+except Exception: print('')")
+  if [ "$STATE" != "succeeded" ]; then
+    echo "ERROR: voice-note export not authorized by butler-core (state: ${STATE:-unavailable}); audio was not sent" >&2
+    exit 6
+  fi
+fi
+# OpenAI whisper API → JSON response with .text
+RESP=$(curl -sS --max-time 60 \
+  -H "Authorization: Bearer $KEY" \
+  -F "model=whisper-1" \
+  -F "file=@${MEDIA_PATH}" \
+  "https://api.openai.com/v1/audio/transcriptions")
+
+# Detect API errors
+if echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(0 if 'text' in d else 1)" 2>/dev/null; then
+  echo "$RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['text'])"
+else
+  ERR=$(echo "$RESP" | python3 -c "import sys,json
+try:
+    d=json.load(sys.stdin)
+    print(d.get('error',{}).get('message') or json.dumps(d)[:300])
+except: print(sys.stdin.read()[:300])" 2>/dev/null)
+  echo "ERROR: whisper API failed: $ERR" >&2
+  exit 5
+fi

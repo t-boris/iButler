@@ -1,0 +1,49 @@
+#!/bin/zsh
+# butler-status — summarize all managed projects:
+#   * Open issues, PRs, failing CI runs per project
+#   * Local repo last-commit date
+#   * Active tasks per project
+# Usage:
+#   butler-status                # full summary
+#   butler-status <project-id>   # single project deep-dive
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+PYTHONPATH="$WORKSPACE"
+export PYTHONPATH
+
+if [ -n "$1" ]; then
+  echo "=== $1 ==="
+  python3 -m lib.manifests show "$1"
+  echo ""
+  echo "--- GitHub status ---"
+  python3 -m lib.github_status "$1" || echo "(skipped — no github repo configured)"
+  echo ""
+  echo "--- Tasks (this project) ---"
+  python3 -c "
+from lib import tasks
+hits = []
+for f in (tasks.INBOX, tasks.ACTIVE, tasks.WAITING):
+    for t in tasks.list_tasks(f):
+        if t.project == '$1':
+            hits.append(t)
+if not hits:
+    print('(none)')
+for t in hits:
+    print(f'{t.id[:8]}  [{t.status:12}]  {t.title}')
+"
+else
+  echo "=== Projects ==="
+  python3 -m lib.manifests list
+  echo ""
+  echo "=== GitHub overview ==="
+  python3 -m lib.github_status all 2>&1 || echo "(no github status available)"
+  echo ""
+  echo "=== Today's tasks (active+waiting) ==="
+  for f in active waiting; do
+    echo "--- $f ---"
+    "$WORKSPACE/bin/butler-task" list "$f" 2>/dev/null
+  done
+  echo ""
+  echo "=== Cost so far ==="
+  python3 -m lib.cost totals 2>/dev/null || echo "(no cost log yet)"
+fi

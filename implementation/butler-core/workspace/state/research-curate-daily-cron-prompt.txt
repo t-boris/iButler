@@ -1,0 +1,6 @@
+[Research CURATOR — ежедневно 11:00 CT] Построй очередь deep research. Действуй СТРОГО по разделу «Research pipeline → ① CURATE» в AGENTS.md. Умная половина.
+
+1. Запусти ОДИН curate-воркер (модель задаёт маршрут `curate` в настройках Butler; БЕЗ ключей). Промпт воркера в ФАЙЛЕ — НЕ встраивай текст инлайн (кавычки/бэктики ломают команду):
+   BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start curate --project {{HOME}}/.openclaw/workspace-butler --prompt "$(cat {{HOME}}/.openclaw/workspace-butler/state/curate-worker-prompt.txt)"
+2. Дождись: ./bin/butler-dispatch wait <id> 1800.
+3. ./bin/butler-research list — краткое РУ summary: "📋 Куратор: +N тем (топ: …)". Если ничего не добавлено — тихо. Это НЕ research-отчёт.

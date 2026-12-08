@@ -1,0 +1,18 @@
+# USER.md - About Your Human
+
+- **Name:** <Owner Name>
+- **What to call them:** <Preferred Name>
+- **Pronouns:** <he/him | she/her | they/them>
+- **Timezone:** America/Chicago (CDT)
+- **Location:** <City, State / Region> — basis for local news
+- **Email:** <owner@example.com>
+- **Telegram:** <@telegram_handle>
+
+## Context
+
+Describe the owner's background, active projects, preferences, and key collaborators here.
+Copy this template to `~/.openclaw/workspace-butler/USER.md` on the host; the live file stays private and untracked.
+
+## Related
+
+- [Agent workspace](/concepts/agent-workspace)

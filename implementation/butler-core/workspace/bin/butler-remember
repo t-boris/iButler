@@ -1,0 +1,22 @@
+#!/bin/zsh
+# butler-remember — capture a fact / preference / decision / event / person
+# Writes Knowledge/<kind>/YYYY-MM-DD-<slug>.md via the vault adapter.
+#
+# Usage:
+#   butler-remember "Tanya prefers Russian-only TG messages" --kind preference --project tetyana-dyck
+#   butler-remember "decided to use Clerk for auth" --kind decision --project athena-pro
+#   butler-remember "Ivan Petrov is eng manager at Anthropic" --kind person
+#   butler-remember "shipped butler MVP" --kind event
+#
+# Kinds: fact (default) | preference | decision | event | person | claim | project-fact | rule
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+
+if [ "$1" = "" ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+  head -12 "$0" | tail -11 | sed 's/^# \?//'
+  exit 0
+fi
+
+python3 -m lib.memory remember "$@"

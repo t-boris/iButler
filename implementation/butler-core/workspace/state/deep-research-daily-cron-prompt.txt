@@ -1,0 +1,9 @@
+[Research EXECUTOR — ежедневно 14:00 CT] Дренаж очереди deep research. Действуй СТРОГО по разделу «Research pipeline → ② DRAIN» в AGENTS.md.
+
+1. ./bin/butler-research list --limit 10 --json. Пусто → тихо завершайся, НИЧЕГО не пиши в Telegram.
+2. Возьми ПЕРВУЮ тему (высший приоритет). Запусти максимально глубокий ресёрч воркером (модель задаёт маршрут `research` в настройках Butler; БЕЗ ключей). Worker-промпт лежит в ФАЙЛЕ — передавай ТОЛЬКО слаг (kebab, безопасно); воркер сам прочитает тему+context_refs из очереди. НЕ встраивай текст темы в --prompt (кавычки/стрелки ломают zsh — это и есть тот баг):
+   BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start research --project {{HOME}}/.openclaw/workspace-butler --prompt "$(cat {{HOME}}/.openclaw/workspace-butler/state/deep-research-worker-prompt.txt)
+
+SLUG=<слаг темы>"
+3. Короткая заметка в Telegram: "🔎 Запустил deep research: <topic> (в очереди ещё N)".
+Дальше wake по завершении вернёт тебя в NOTIFY: опубликуешь подробное РУ summary + путь к файлу и возьмёшь следующую тему (тем же способом — слагом). МАКСИМУМ 10 ресёрчей за цикл, потом стоп.

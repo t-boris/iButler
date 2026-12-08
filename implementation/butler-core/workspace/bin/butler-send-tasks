@@ -1,0 +1,112 @@
+#!/bin/zsh
+# butler-send-tasks — generate the fresh tasks HTML board and send it to Boris as a
+# Telegram document (filterable, opens in the browser). Used when Boris asks
+# "покажи задачи" / "show my tasks".
+#
+# openclaw's message send only permits CSV/Markdown local media. While the delivery
+# scenario is switched on (W3, DEC-063) the file is handed to butler-core, which sends it
+# through the Bot API itself and never repeats an uncertain send; this script then reads
+# no token. With the switch off it calls sendDocument directly (token read internally,
+# never echoed).
+#
+# Usage: butler-send-tasks   → generates HTML, sends to Telegram, prints the receipt
+#        exit 3: butler-core unavailable, nothing sent, retry
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+cd "$WORKSPACE"
+
+# Refresh the local mirror from Todoist (master) before rendering, so Boris always
+# sees current state. Best-effort: if Todoist is unreachable, render the last cache.
+"$WORKSPACE/bin/butler-todoist" sync >/dev/null 2>&1 || echo "warn: sync failed, showing last cached tasks" >&2
+
+HTMLF=$("$WORKSPACE/bin/butler-tasks-html")
+
+CAP="📋 Твои задачи (Todoist). Открой файл в браузере — внутри фильтры: 🔴 просрочено / 🟠 сегодня / 🟢 неделя, по проекту/приоритету, поиск, сортировка."
+CORE="$HOME/.openclaw/tools/butler-core/bin/butler-core"
+if [ -x "$CORE" ] && "$CORE" switched delivery 2>/dev/null; then
+  STAMP=$(date -u +%Y%m%dT%H%M%S)
+  "$CORE" --json notify --kind result --key "tasks-board:${STAMP}" --text "$CAP" \
+    --file "$HTMLF" --name "tasks-$(date +%F).html" --mime text/html
+  rc=$?
+  [ $rc -eq 0 ] && { echo "queued tasks HTML via butler-core (tasks-board:${STAMP})"; exit 0; }
+  [ $rc -eq 3 ] && { echo "error: butler-core unavailable — nothing sent, retry" >&2; exit 3; }
+  echo "error: butler-core refused the tasks board (exit $rc)" >&2; exit 1
+fi
+
+# ---- legacy path (delivery switch off) ------------------------------------------------
+CHAT_ID=$(/usr/bin/python3 - <<'PY' 2>/dev/null || true
+import json, os, re
+from pathlib import Path
+
+def parse_id(val):
+    if isinstance(val, bool) or val is None:
+        return ""
+    text = str(val).strip()
+    if text.startswith("telegram:"):
+        text = text[len("telegram:"):].strip()
+    return text if re.fullmatch(r"-?[0-9]{5,20}", text) else ""
+
+for env_key in ("BUTLER_NOTIFY_TARGET", "BUTLER_OWNER_TELEGRAM_ID"):
+    found = parse_id(os.environ.get(env_key))
+    if found:
+        print(found)
+        raise SystemExit(0)
+
+cfg_env = os.environ.get("BUTLER_RUNTIME_CONFIG", "").strip()
+cfg_path = Path(cfg_env).expanduser() if cfg_env else (Path.home() / ".local/share/butler-core/runtime.json")
+try:
+    if not cfg_path.is_symlink() and cfg_path.is_file() and cfg_path.stat().st_size <= 65536:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        schema = data.get("schema") if isinstance(data, dict) else False
+        if isinstance(data, dict) and (schema is None or (type(schema) is int and schema == 1)):
+            found = parse_id(data.get("owner_telegram_id"))
+            if found:
+                print(found)
+                raise SystemExit(0)
+except (OSError, ValueError):
+    pass
+
+oc_path = Path.home() / ".openclaw/openclaw.json"
+try:
+    if not oc_path.is_symlink() and oc_path.is_file() and oc_path.stat().st_size <= 2 * 1024 * 1024:
+        node = json.loads(oc_path.read_text(encoding="utf-8"))
+        for key in ("channels", "telegram", "accounts", "butler"):
+            node = node.get(key) if isinstance(node, dict) else None
+        allow = node.get("allowFrom") if isinstance(node, dict) else None
+        if isinstance(allow, list):
+            ids = [p for item in allow if (p := parse_id(item))]
+            if len(ids) == 1:
+                print(ids[0])
+                raise SystemExit(0)
+except (OSError, ValueError):
+    pass
+PY
+)
+if [ -z "$CHAT_ID" ]; then
+  echo "error: Telegram target not configured (set BUTLER_NOTIFY_TARGET / BUTLER_OWNER_TELEGRAM_ID, publish runtime.json, or configure openclaw.json allowFrom)" >&2
+  exit 1
+fi
+# Bot token (internal use only; never printed)
+TOKEN=$(grep -E "^BUTLER_BOT_TOKEN=" "$HOME/.openclaw/.env" 2>/dev/null | cut -d= -f2- | tr -d '"' | tr -d "'")
+if [ -z "$TOKEN" ]; then
+  echo "error: BUTLER_BOT_TOKEN missing in ~/.openclaw/.env — cannot send tasks HTML" >&2
+  exit 1
+fi
+
+
+RESP=$(curl -s -F "chat_id=${CHAT_ID}" \
+  -F "document=@${HTMLF};type=text/html;filename=tasks-$(date +%F).html" \
+  --form-string "caption=${CAP}" \
+  "https://api.telegram.org/bot${TOKEN}/sendDocument")
+
+print -r -- "$RESP" | python3 -c "
+import sys,json
+raw=sys.stdin.buffer.read().decode('utf-8','replace')
+try:
+    d=json.loads(raw)
+    if d.get('ok'): print('sent tasks HTML — message_id', d['result']['message_id'])
+    else: print('telegram error:', d.get('description')); sys.exit(1)
+except Exception as e:
+    print('send failed:', e); sys.exit(1)
+"

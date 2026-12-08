@@ -1,4 +1,4 @@
-"""Unit tests for Codex usage extraction and capture in live-patches/lib/dispatch.py (DEC-004, DEC-009, REQ-003)."""
+"""Unit tests for Codex usage extraction and capture in butler-core/workspace/lib/dispatch.py (DEC-004, DEC-009, REQ-003)."""
 from __future__ import annotations
 
 import dataclasses
@@ -14,7 +14,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-DISPATCH_PATH = Path(__file__).resolve().parents[1] / "live-patches" / "lib" / "dispatch.py"
+NEWS_VIDEO_ROOT = Path(__file__).resolve().parents[1]
+if str(NEWS_VIDEO_ROOT) not in sys.path:
+    sys.path.insert(0, str(NEWS_VIDEO_ROOT))
+
+DISPATCH_PATH = Path(__file__).resolve().parents[2] / "butler-core" / "workspace" / "lib" / "dispatch.py"
 
 
 @dataclasses.dataclass

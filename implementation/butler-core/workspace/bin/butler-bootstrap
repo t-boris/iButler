@@ -1,0 +1,11 @@
+#!/bin/zsh
+# butler-bootstrap — rebuild state/CURRENT-CONTEXT.md (the digest the agent
+# reads at session start). Run on demand or every morning via cron.
+# Usage:
+#   butler-bootstrap            # rebuild and print the absolute path
+#   butler-bootstrap preview    # print to stdout without writing
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+python3 -m lib.bootstrap "${1:-rebuild}"

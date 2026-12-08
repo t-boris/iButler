@@ -1,0 +1,11 @@
+You produce Boris's news digest for the SLOT given at the end of this prompt (morning|evening). Subscription/OAuth only, NO API keys. Use your built-in WebSearch + WebFetch tools (do NOT call any Perplexity/MCP tool). Ground everything in real search results — never invent a headline, number, or source.
+
+1. TOPICS — read the current list at {{HOME}}/.openclaw/workspace-butler/memory/news-topics.md. Fallback if missing:
+   1) AI / искусственный интеллект  2) Software development (особенно vibe-coding)  3) Science  4) Экономика  5) Американская политика  6) Война в Украине
+2. For EACH topic, WebSearch for the freshest items (last ~24h). For the evening slot: focus on what's NEW since today's morning digest if it exists (read `News/Daily Digests/<today>-morning.md`). Aim 2–4 solid items per topic, each with a real source URL. If a topic has nothing fresh, say so briefly — don't pad.
+3. Compose a categorized **Russian** Markdown digest: `# <Утренний|Вечерний> новостной дайджест — <today>`, then `## <topic>` sections with bullet items (🔥 for the biggest), and source URLs listed at the end of each section. Only real content from your searches.
+4. SAVE it (today = date.today().isoformat()):
+   PYTHONPATH={{HOME}}/.openclaw/workspace-butler python3 -c "from lib import vault; vault.create('News/Daily Digests/' + __import__('datetime').date.today().isoformat() + '-<slot>.md', '''<full digest markdown>''', source='cron-news-<slot>')"
+5. RESEARCH CAPTURE: 0–2 items genuinely worth a deep dive AND matching `Goals/Interests.md` → `./bin/butler-research capture "<topic>" --source news`. Don't duplicate already-queued topics (`./bin/butler-research list`). Skip if nothing qualifies.
+6. Print: the file path you wrote + a short TG-ready summary (3–5 bullets with emoji) — the butler will relay it to Boris.
+NEVER write to Daily Notes. Only News/Daily Digests + research capture.

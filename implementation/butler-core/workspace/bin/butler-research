@@ -1,0 +1,270 @@
+#!/bin/zsh
+# butler-research — research-topic queue (capture → deep research → report).
+#
+# Usage:
+#   butler-research capture "<topic>" [--source news|project|boris|daily|tasks|interests|to-research|curator]
+#       [--note "..."] [--rationale "why"] [--priority 1-5] [--category "<free-form name>"]
+#       [--context <vault/path> ...(repeatable)]
+#   butler-research list [--limit N]           (queued topics, by priority, one per line)
+#   butler-research list --json [--limit N]
+#   butler-research covered                     (To Research/ docs already queued/done — curator skips these)
+#   butler-research similar "<topic>"           (what already exists: mode + supersedes + candidates)
+#   butler-research categories                  (registered categories, by report count)
+#   butler-research save-report --slug <slug> --from <report.md> [--topic "..."] [--category "..."]
+#       — file a finished report into the vault, flip the queue entry to done,
+#         archive whatever it supersedes. Prints the vault-relative report path.
+#   butler-research archive --path <vault/rel/report.md> [--path ...]
+#   butler-research sweep [--older-than 120] [--limit N] [--apply]   (dry-run unless --apply)
+#   butler-research clean-stub --slug <slug>     (delete a finished topic's stub — the queue folder stays empty)
+#   butler-research done --slug <slug> [--report <vault/rel/path.md>]
+#   butler-research remove --slug <slug>        (dequeue + delete the butler-managed stub)
+#   butler-research show --slug <slug> [--json]
+#
+# Vault stubs land in  Research/To Research/<date>-<slug>.md   (deleted once researched)
+# Reports land in       Research/AI Generated Research/<category>/<date>-<slug>.md
+# Superseded reports    Research/Archive/<year>/
+# Mutable queue state:  state/research-queue.json (workspace, outside vault)
+# Category registry:    state/research-categories.json
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+cd "$WORKSPACE"
+
+cmd="$1"; shift 2>/dev/null || true
+
+case "$cmd" in
+  capture)
+    TOPIC=""; SOURCE="boris"; NOTE=""; RATIONALE=""; PRIORITY="3"; CONTEXT=""; CATEGORY=""
+    NL=$'\n'   # real newline (must be a standalone assignment; $'\n' does NOT expand inside "...")
+    # first non-flag arg is the topic; --context is repeatable (newline-joined)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --source)    SOURCE="$2";    shift 2 ;;
+        --note)      NOTE="$2";      shift 2 ;;
+        --rationale) RATIONALE="$2"; shift 2 ;;
+        --priority)  PRIORITY="$2";  shift 2 ;;
+        --category)  CATEGORY="$2";  shift 2 ;;
+        --context)   CONTEXT="${CONTEXT}${CONTEXT:+$NL}$2"; shift 2 ;;
+        -h|--help)   sed -n '4,8p' "$0" | sed -E 's/^# ?//'; exit 0 ;;
+        --*)         echo "unknown flag: $1 (capture flags: --source --note --rationale --priority --category --context)" >&2; exit 2 ;;
+        *)           if [ -z "$TOPIC" ]; then TOPIC="$1"; shift; else echo "unexpected arg: $1" >&2; exit 2; fi ;;
+      esac
+    done
+    [ -z "$TOPIC" ] && { echo "usage: butler-research capture \"<topic>\" [--source news|project|boris|daily|tasks|interests|to-research|curator] [--note ...] [--rationale ...] [--priority 1-5] [--context <vault/path> ...]" >&2; exit 2; }
+    TOPIC="$TOPIC" SOURCE="$SOURCE" NOTE="$NOTE" RATIONALE="$RATIONALE" PRIORITY="$PRIORITY" CONTEXT="$CONTEXT" CATEGORY="$CATEGORY" python3 -c "
+import os, json, dataclasses
+from lib import research
+refs = [r for r in os.environ.get('CONTEXT','').split(chr(10)) if r.strip()]
+t = research.capture(os.environ['TOPIC'], source=os.environ['SOURCE'], note=os.environ['NOTE'],
+                     rationale=os.environ.get('RATIONALE',''), context_refs=refs,
+                     priority=os.environ.get('PRIORITY','3'),
+                     category=os.environ.get('CATEGORY',''))
+print(json.dumps(dataclasses.asdict(t), indent=2, ensure_ascii=False))
+"
+    ;;
+
+  list)
+    AS_JSON=0; LIMIT=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --json)  AS_JSON=1; shift ;;
+        --limit) LIMIT="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    if [ "$AS_JSON" = "1" ]; then
+      LIMIT="$LIMIT" python3 -c "
+import os, json, dataclasses
+from lib import research
+lim = int(os.environ['LIMIT']) if os.environ.get('LIMIT') else None
+print(json.dumps([dataclasses.asdict(t) for t in research.list_queued(lim)], indent=2, ensure_ascii=False))
+"
+    else
+      LIMIT="$LIMIT" python3 -c "
+import os
+from lib import research
+lim = int(os.environ['LIMIT']) if os.environ.get('LIMIT') else None
+q = research.list_queued(lim)
+if not q:
+    print('(queue empty)')
+else:
+    for t in q:
+        refs = f'  {{{len(t.context_refs)} ctx}}' if t.context_refs else ''
+        note = f'  — {t.note}' if t.note else ''
+        print(f'P{t.priority}\t{t.slug}\t[{t.source}]\t{t.topic}{refs}{note}')
+"
+    fi
+    ;;
+
+  covered)
+    # To-Research docs already queued or researched — curator skips these.
+    python3 -c "
+from lib import research
+c = research.covered_to_research()
+print('\n'.join(c) if c else '(none covered yet)')
+"
+    ;;
+
+  save-report)
+    SLUG=""; FROM=""; TOPIC=""; CATEGORY=""; SUPERSEDE=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --slug)      SLUG="$2";     shift 2 ;;
+        --from)      FROM="$2";     shift 2 ;;
+        --topic)     TOPIC="$2";    shift 2 ;;
+        --category)  CATEGORY="$2"; shift 2 ;;
+        --supersede) SUPERSEDE="${SUPERSEDE}${SUPERSEDE:+|}$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$SLUG" ] || [ -z "$FROM" ] && { echo "usage: butler-research save-report --slug <slug> --from <report.md> [--topic ...] [--category ...] [--supersede <path> ...]" >&2; exit 2; }
+    [ -f "$FROM" ] || { echo "report file not found: $FROM" >&2; exit 1; }
+    SLUG="$SLUG" FROM="$FROM" TOPIC="$TOPIC" CATEGORY="$CATEGORY" SUPERSEDE="$SUPERSEDE" python3 -c "
+import os
+from lib import research
+body = open(os.environ['FROM'], encoding='utf-8').read()
+sup = [p for p in os.environ.get('SUPERSEDE','').split('|') if p.strip()]
+rel = research.save_report(os.environ['SLUG'], body, topic=os.environ['TOPIC'],
+                           category=os.environ.get('CATEGORY',''), supersede=sup)
+print(rel)
+"
+    ;;
+
+  done)
+    SLUG=""; REPORT=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --slug)   SLUG="$2";   shift 2 ;;
+        --report) REPORT="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$SLUG" ] && { echo "usage: butler-research done --slug <slug> [--report <path>]" >&2; exit 2; }
+    SLUG="$SLUG" REPORT="$REPORT" python3 -c "
+import os, json, dataclasses
+from lib import research
+t = research.mark_done(os.environ['SLUG'], os.environ['REPORT'])
+print('not found' if t is None else json.dumps(dataclasses.asdict(t), indent=2, ensure_ascii=False))
+"
+    ;;
+
+  remove)
+    SLUG=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --slug) SLUG="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$SLUG" ] && { echo "usage: butler-research remove --slug <slug>" >&2; exit 2; }
+    SLUG="$SLUG" python3 -c "
+import os, json
+from lib import research
+print(json.dumps(research.remove(os.environ['SLUG']), indent=2, ensure_ascii=False))
+"
+    ;;
+
+  show)
+    SLUG=""; AS_JSON=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --slug) SLUG="$2"; shift 2 ;;
+        --json) AS_JSON=1; shift ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$SLUG" ] && { echo "usage: butler-research show --slug <slug> [--json]" >&2; exit 2; }
+    SLUG="$SLUG" python3 -c "
+import os, json, dataclasses
+from lib import research
+t = research.get(os.environ['SLUG'])
+print('not found' if t is None else json.dumps(dataclasses.asdict(t), indent=2, ensure_ascii=False))
+"
+    ;;
+
+  similar)
+    # What already exists on this topic? Same check capture() runs, for eyeballing.
+    TEXT="$1"
+    [ -z "$TEXT" ] && { echo "usage: butler-research similar \"<topic>\"" >&2; exit 2; }
+    TEXT="$TEXT" python3 -c "
+import os, json, dataclasses
+from lib import research
+mode, sup, cand = research.classify(os.environ['TEXT'])
+print(json.dumps({'mode': mode, 'supersedes': sup, 'candidates': cand}, indent=2, ensure_ascii=False))
+"
+    ;;
+
+  categories)
+    python3 -c "
+import json
+from lib import research
+cats = research.list_categories()
+if not cats:
+    print('(no categories registered yet)')
+else:
+    for c in cats:
+        al = ('  aliases: ' + ', '.join(c.get('aliases', []))) if c.get('aliases') else ''
+        print(f\"{c.get('count',0):4d}  {c['slug']:<28} {c['title']}{al}\")
+"
+    ;;
+
+  archive)
+    PATHS=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --path) PATHS="${PATHS}${PATHS:+|}$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$PATHS" ] && { echo "usage: butler-research archive --path <vault/rel/report.md> [--path ...]" >&2; exit 2; }
+    PATHS="$PATHS" python3 -c "
+import os, json
+from lib import research
+out = {p: research.archive_report(p, reason='manual archive')
+       for p in os.environ['PATHS'].split('|') if p.strip()}
+print(json.dumps(out, indent=2, ensure_ascii=False))
+"
+    ;;
+
+  sweep)
+    DAYS="120"; APPLY=0; LIMIT="0"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --older-than) DAYS="$2";  shift 2 ;;
+        --limit)      LIMIT="$2"; shift 2 ;;
+        --apply)      APPLY=1;    shift ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    DAYS="$DAYS" LIMIT="$LIMIT" APPLY="$APPLY" python3 -c "
+import os, json
+from lib import research
+r = research.sweep(older_than_days=int(os.environ['DAYS']), limit=int(os.environ['LIMIT']),
+                   dry_run=os.environ['APPLY'] != '1')
+print(json.dumps(r, indent=2, ensure_ascii=False))
+"
+    ;;
+
+  clean-stub)
+    SLUG=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --slug) SLUG="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$SLUG" ] && { echo "usage: butler-research clean-stub --slug <slug>" >&2; exit 2; }
+    SLUG="$SLUG" python3 -c "
+import os
+from lib import research
+print('deleted' if research.clean_done_stub(os.environ['SLUG']) else 'not deleted (topic not done / stub already gone)')
+"
+    ;;
+
+  ""|-h|--help)
+    sed -n '2,28p' "$0" | sed -E 's/^# ?//'
+    ;;
+  *)
+    echo "unknown subcommand: $cmd (use capture|list|covered|similar|categories|save-report|archive|sweep|clean-stub|done|remove|show)" >&2; exit 2 ;;
+esac

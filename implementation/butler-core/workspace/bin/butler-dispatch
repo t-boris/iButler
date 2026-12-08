@@ -2,13 +2,13 @@
 # butler-dispatch — route a project task to the right backend.
 #
 # Routing (per Boris's choice, 2026-05-26):
-#   architecture  → codex gpt-5.5
-#   code          → claude opus
-#   review        → claude sonnet
-#   research      → codex gpt-5.5  (fallback: claude opus)
-#   documentation → codex gpt-5.5
-#   tests         → claude sonnet
-#   video         → claude sonnet (storyboard + local render)
+#   architecture  → codex gpt-6.1-sol
+#   code          → claude opus 4.8
+#   review        → claude sonnet 5
+#   research      → codex gpt-6.1-sol  (fallback: claude opus 4.8)
+#   documentation → codex gpt-6.1-sol
+#   tests         → claude sonnet 5
+#   video         → claude sonnet 5 (storyboard + local render)
 #
 # Usage:
 #   butler-dispatch <task_kind> --project <path> --prompt "text" [opts]
@@ -23,7 +23,7 @@
 #
 # Options:
 #   --backend claude|codex     override the route's backend
-#   --model <name>             override (claude: sonnet|opus|haiku; codex: gpt-5.5)
+#   --model <name>             override (claude: full id, e.g. claude-sonnet-5 | claude-opus-4-8; codex: gpt-6.1-sol)
 #   --timeout <sec>            override; default is per-kind (code 7200, architecture 3600,
 #                              research 2700, tests 2700, documentation 2400, review 1800)
 #   --json                     JSON result (default: text + summary footer on stderr)

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""tetyana-pr — push a feature branch, open its PR and arm auto-merge as ONE butler-core operation.
+
+Usage:
+  tetyana-pr open --branch feature/x --title "…" --body-file body.md [--json]
+      the pipeline's steps 10–12; exit 0 and a JSON receipt {number, url, state} on success;
+      exit 3 = butler-core unavailable (nothing pushed, retry); exit 5 = outcome unknown, Boris resolves
+  tetyana-pr find --branch feature/x [--json]
+      the PR of a branch, from GitHub (used by butler-core to settle a lost answer)
+  tetyana-pr wait --number N [--minutes 15]
+      step 13: poll until MERGED; `gh pr update-branch` on BEHIND; never --admin
+
+Hard invariants hold here too: the branch must be feature/*, chore/* or fix/*, never main; the merge is
+`gh pr merge --squash --auto --delete-branch` and nothing else; a branch that already has an open PR gets no second one.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+WORKSPACE = Path.home() / ".openclaw" / "workspace-tetyana-dyck"
+CHECKOUT = Path(os.environ.get("TETYANA_CHECKOUT", WORKSPACE / "checkout"))
+REPO = os.environ.get("TETYANA_REPO", "t-boris/Tetyana-Dyck-Web")
+BRANCH = re.compile(r"^(feature|chore|fix)/[A-Za-z0-9._-]{1,120}$")
+GH = os.environ.get("GH_BIN", "/opt/homebrew/bin/gh")
+EXIT_CORE_UNAVAILABLE, EXIT_AWAITING_OWNER, EXIT_NEEDS_RESOLUTION = 3, 4, 5
+
+
+def run(*command, timeout=300, check=True):
+    done = subprocess.run(list(command), capture_output=True, text=True, cwd=CHECKOUT, timeout=timeout)
+    if check and done.returncode:
+        raise RuntimeError((done.stderr or done.stdout).strip()[-400:])
+    return done.stdout.strip()
+
+
+def _core():
+    local_root = Path(__file__).resolve().parents[1]
+    for root in (local_root, WORKSPACE, Path.home() / ".openclaw/workspace-butler"):
+        client = root / "lib/butler_core_client.py"
+        if client.is_file():
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("butler_core_client", client)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    return None
+
+
+def head_sha(branch):
+    return run("git", "rev-parse", branch)
+
+
+def find_pr(branch):
+    out = run(GH, "pr", "list", "--repo", REPO, "--head", branch, "--state", "all", "--json", "number,url,state,mergeStateStatus",
+              "--limit", "1", timeout=120)
+    rows = json.loads(out or "[]")
+    return rows[0] if rows else None
+
+
+def do_open(args):
+    """The real push + PR + auto-merge, run by butler-core (or directly while the switch is off)."""
+    if not BRANCH.match(args.branch):
+        raise RuntimeError(f"branch {args.branch!r} is not feature/*, chore/* or fix/*")
+    existing = find_pr(args.branch)
+    if existing is None:
+        run("git", "push", "-u", "origin", f"refs/heads/{args.branch}:refs/heads/{args.branch}", timeout=600)
+        body = Path(args.body_file).read_text() if args.body_file else ""
+        run(GH, "pr", "create", "--repo", REPO, "--head", args.branch, "--title", args.title, "--body", body, timeout=120)
+        existing = find_pr(args.branch)
+        if existing is None:
+            raise RuntimeError("PR was not found after creation")
+    if existing.get("state") == "OPEN":
+        run(GH, "pr", "merge", str(existing["number"]), "--repo", REPO, "--squash", "--auto", "--delete-branch", timeout=120, check=False)
+    return {"number": existing["number"], "url": existing["url"], "state": existing.get("state"), "branch": args.branch}
+
+
+def cmd_open(args):
+    if args.core_operation:
+        print(json.dumps(do_open(args)))
+        return 0
+    core = _core()
+    if core is None or not core.switched("github"):
+        print(json.dumps(do_open(args)))
+        return 0
+    if not BRANCH.match(args.branch):
+        print(f"error: branch {args.branch!r} is not feature/*, chore/* or fix/*", file=sys.stderr)
+        return 1
+    sha = head_sha(args.branch)
+    params = {"branch": args.branch, "head_sha": sha, "title": args.title[:200], "repo": REPO,
+              "body_file": str(Path(args.body_file).resolve()) if args.body_file else None}
+    try:
+        client = core.Client()
+        op = client.execute("github.pr", "tetyana-dyck", f"github:{REPO}", {k: v for k, v in params.items() if v is not None},
+                            f"pr:{args.branch}:{sha[:12]}", principal="agent:tetyana-dyck", timeout=600)
+    except core.CoreUnavailable:
+        print("error: butler-core unavailable — nothing pushed, retry later", file=sys.stderr)
+        return EXIT_CORE_UNAVAILABLE
+    except core.CoreError as exc:
+        print(f"error: butler-core refused: {exc.code}: {exc.message}", file=sys.stderr)
+        return 1
+    state = op.get("state")
+    if state == "succeeded":
+        print(json.dumps({"operation": op["id"], **(op.get("result") or {})}))
+        return 0
+    if state == "awaiting_approval":
+        print(f"Ожидает подтверждения Бориса (операция {op['id']}); не повторяйте команду.", file=sys.stderr)
+        return EXIT_AWAITING_OWNER
+    if state == "needs_reconciliation":
+        print(f"error: исход неизвестен (операция {op['id']}); проверьте PR и подтвердите: butler-core resolve {op['id']} done|not_done",
+              file=sys.stderr)
+        return EXIT_NEEDS_RESOLUTION
+    print(f"error: операция {op['id']}: {state} — {op.get('reason') or 'без причины'}", file=sys.stderr)
+    return 1
+
+
+def cmd_find(args):
+    print(json.dumps(find_pr(args.branch) or {}))
+    return 0
+
+
+def cmd_wait(args):
+    deadline = time.monotonic() + args.minutes * 60
+    while time.monotonic() < deadline:
+        view = json.loads(run(GH, "pr", "view", str(args.number), "--repo", REPO, "--json", "state,mergeStateStatus,url", timeout=120))
+        if view.get("state") == "MERGED":
+            print(json.dumps(view))
+            return 0
+        if view.get("mergeStateStatus") == "BEHIND":
+            run(GH, "pr", "update-branch", str(args.number), "--repo", REPO, timeout=120, check=False)
+        time.sleep(30)
+    print(f"error: PR #{args.number} not merged after {args.minutes} minutes; escalate to Boris with the URL", file=sys.stderr)
+    return 2
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="tetyana-pr")
+    sub = parser.add_subparsers(dest="command", required=True)
+    open_ = sub.add_parser("open")
+    open_.add_argument("--branch", required=True)
+    open_.add_argument("--title", required=True)
+    open_.add_argument("--body-file")
+    open_.add_argument("--json", action="store_true")
+    open_.add_argument("--core-operation", help=argparse.SUPPRESS)
+    open_.set_defaults(handler=cmd_open)
+    find = sub.add_parser("find")
+    find.add_argument("--branch", required=True)
+    find.add_argument("--json", action="store_true")
+    find.set_defaults(handler=cmd_find)
+    wait = sub.add_parser("wait")
+    wait.add_argument("--number", type=int, required=True)
+    wait.add_argument("--minutes", type=int, default=15)
+    wait.set_defaults(handler=cmd_wait)
+    args = parser.parse_args(argv)
+    try:
+        return args.handler(args)
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

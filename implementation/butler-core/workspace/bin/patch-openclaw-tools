@@ -1,0 +1,60 @@
+#!/bin/zsh
+# patch-openclaw-tools — extend claude-cli's --allowedTools to include
+# Bash, Read, Grep, Glob, Edit, Write, MultiEdit (in addition to mcp__openclaw__*).
+#
+# WHY: openclaw hardcodes --allowedTools=mcp__openclaw__* with no override path.
+# Without Bash/Read, the butler agent can't read project files, call butler-*
+# CLI helpers, or run self-diagnostics. See LESSONS.md L-2026-05-26-3.
+#
+# WHEN TO RUN:
+#   * After `brew upgrade openclaw` or `npm i -g openclaw@<newer>`
+#   * Anytime `~/.openclaw/workspace-butler/state/HEALTH.json` flags the patch as missing
+#
+# IDEMPOTENT — safe to re-run. Detects already-patched files and skips.
+set -e
+
+CLI=/opt/homebrew/lib/node_modules/openclaw/dist/cli-backend-C20Lx4wR.js
+# After upgrade the hashed suffix may change. Try the exact path first, fall back to glob.
+if [ ! -f "$CLI" ]; then
+  CLI=$(ls /opt/homebrew/lib/node_modules/openclaw/dist/cli-backend-*.js 2>/dev/null | head -1)
+fi
+if [ ! -f "$CLI" ]; then
+  echo "ERROR: openclaw cli-backend file not found under /opt/homebrew/lib/node_modules/openclaw/dist/" >&2
+  exit 1
+fi
+
+NEW_TOOLS='mcp__openclaw__*,Bash,Read,Grep,Glob,Edit,Write,MultiEdit'
+BACKUP="$HOME/.openclaw/workspace-butler/state/openclaw-cli-backend.original.js"
+
+if grep -q "$NEW_TOOLS" "$CLI"; then
+  echo "✅ already patched: $CLI"
+  exit 0
+fi
+
+# Save original (only first time, or after a real upgrade)
+if [ ! -f "$BACKUP" ] || ! grep -q '"mcp__openclaw__\*"' "$BACKUP"; then
+  cp "$CLI" "$BACKUP"
+  echo "📦 backed up original to $BACKUP"
+fi
+
+COUNT=$(grep -c 'mcp__openclaw__\*' "$CLI" || echo 0)
+if [ "$COUNT" = "0" ]; then
+  echo "ERROR: '\"mcp__openclaw__*\"' not found in $CLI — openclaw internals may have changed; review manually" >&2
+  exit 1
+fi
+
+python3 - "$CLI" "$NEW_TOOLS" <<'PY'
+import sys
+from pathlib import Path
+cli, new_tools = sys.argv[1], sys.argv[2]
+p = Path(cli)
+text = p.read_text()
+old = '"mcp__openclaw__*"'
+new = f'"{new_tools}"'
+new_text = text.replace(old, new)
+count = text.count(old)
+p.write_text(new_text)
+print(f"replaced {count} occurrence(s) in {cli}")
+PY
+
+echo "🔁 Restart gateway to apply: pkill -9 -f 'dist/index.*gateway'  (launchd will respawn)"

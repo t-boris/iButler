@@ -1,0 +1,64 @@
+#!/bin/zsh
+# butler-review — weekly review loop.
+# Aggregates last 7 days of daily notes, task transitions, completed work,
+# cost spend, and produces a summary appended to today's daily note +
+# staged into Goals/Reviews/YYYY-Www.md.
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+PYTHONPATH="$WORKSPACE"
+export PYTHONPATH
+
+WEEK=$(date +%Y-W%U)
+echo "=== Weekly review — $WEEK ==="
+
+python3 - << 'PY'
+import datetime as dt
+from lib import vault, tasks, cost
+
+today = dt.date.today()
+week_ago = today - dt.timedelta(days=7)
+
+# Collect done tasks since week_ago
+done_recent = []
+for t in tasks.list_tasks(tasks.DONE):
+    if t.captured and t.captured >= week_ago.isoformat():
+        done_recent.append(t)
+
+# Cost
+spend = cost.totals()
+
+# Build review markdown
+md = f"""---
+type: weekly-review
+week: {today.strftime('%Y-W%U')}
+managed_by: ai-butler
+---
+
+# Weekly Review — {today.strftime('%Y week %U')}
+
+## Done this week ({len(done_recent)})
+"""
+for t in done_recent:
+    md += f"- {t.title}  *(project: {t.project or '-'})*\n"
+
+md += f"""
+
+## Cost
+- This week:  ${spend['week']:.2f}
+- This month: ${spend['month']:.2f}
+
+## Next-week recommendations
+<!-- Butler will populate this section after morning planning runs. -->
+"""
+
+# Stage into Goals/Reviews/
+rel = f"Goals/Reviews/{today.strftime('%Y-W%U')}.md"
+try:
+    res = vault.create(rel, md, source='butler-review')
+    print(f"Created or staged: {rel}")
+    print(f"  action={res.action}  ok={res.ok}")
+    if not res.ok:
+        print(f"  (staged for approval; audit_id={res.audit_id})")
+except vault.PolicyError as e:
+    print(f"BLOCKED: {e}")
+PY

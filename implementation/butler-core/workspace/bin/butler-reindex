@@ -1,0 +1,25 @@
+#!/bin/zsh
+# butler-reindex — (re)build the semantic embedding index for butler-recall.
+# Usage:
+#   butler-reindex           # incremental (mtime-based), fast
+#   butler-reindex --full    # drop and rebuild everything (~2-5 min)
+#   butler-reindex status    # show index stats
+#
+# Index: state/memory-index.db, model: ollama/embeddinggemma. Interpreter pinned to miniconda:
+# the agent shell gets a python3 without numpy (failed run of 2026-10-27).
+# Runs nightly via cron (semantic-reindex-nightly, 03:30 CT).
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+
+if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+  head -9 "$0" | tail -8 | sed 's/^# \?//'
+  exit 0
+fi
+
+if [ "$1" = "status" ]; then
+  /opt/miniconda3/bin/python -m lib.embeddings status
+else
+  /opt/miniconda3/bin/python -m lib.embeddings reindex "$@"
+fi

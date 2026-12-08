@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+"""butler-mail — read Mail.app twice a day, report what matters, draft and (after Boris's approval) send replies.
+
+Usage:
+  butler-mail status                      Mail.app state, last reading, freshness (no network)
+  butler-mail folders                     every discovered enabled account and mailbox path
+  butler-mail headers [--hours H]         read-only metadata snapshot across all folders (no bodies)
+  butler-mail unread [--account A] [--mailbox M] [--summary] [--json]
+                                          metadata-only unread snapshot across enabled accounts (no bodies)
+  butler-mail mark-read (--all | --account A [--mailbox M] [--id N ...]) [--json]
+                                          mark unread messages read in Mail.app with verified remaining count
+  butler-mail scan [--slot morning|evening] [--since-ts T] [--hours H] [--json]
+                                          one reading: new messages of every account → local verdicts → digest
+  butler-mail list                        important messages of the latest reading (number, sender, subject)
+  butler-mail show <n|key>                sender, subject, date, summary, reason — never the body
+  butler-mail draft <n|key> [--instructions "..."]
+                                          a reply draft from the local model (printed; stored for editing)
+  butler-mail reply <n|key> --text "..."  send the reply: a butler-core operation Boris approves in Telegram
+                                          (exit 4 = waiting for him; do not repeat the command)
+  butler-mail reply <n|key> --from-mail   the reply Boris edited in Mail.app: capture it, print it for review,
+                                          submit the approval bound to that very text (DEC-041)
+  butler-mail card <n|key> --json         the display card: header, summary, body, draft (local, for Butler.app)
+  butler-mail open-reply <n|key> [--text "..."] [--json]
+                                          open the prefilled reply in Mail.app for editing; sends nothing
+  butler-mail find-sent <n|key> [--json]  evidence from the Sent mailbox (used by butler-core)
+
+Bodies never leave this Mac: the digest and `show` carry sender, subject, date and a local summary only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
+LOCAL_ROOT = Path(__file__).resolve().parents[1]
+for root in (LOCAL_ROOT, WORKSPACE):
+    if (root / "lib" / "mail.py").is_file():
+        sys.path.insert(0, str(root))
+        break
+
+from lib import mail  # noqa: E402
+
+EXIT_CORE_UNAVAILABLE = 3
+EXIT_AWAITING_OWNER = 4
+EXIT_NEEDS_RESOLUTION = 5
+EXIT_MAIL_APP = 6
+
+
+def _core():
+    try:
+        from lib import butler_core_client
+    except ImportError:
+        return None
+    return butler_core_client
+
+
+def _dump(value) -> None:
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def _status(args) -> int:
+    _dump(mail.status())
+    return 0
+
+
+def _running(args) -> int:
+    running = mail.mail_running()
+    _dump({"mail_running": running}) if args.json else print("true" if running else "false")
+    return 0
+
+
+def _scan(args) -> int:
+    try:
+        result = mail.scan(slot=args.slot, since_ts=args.since_ts, lookback_hours=args.hours)
+    except mail.MailAppUnavailable as exc:
+        print(f"error: Mail.app unavailable: {exc}", file=sys.stderr)
+        return EXIT_MAIL_APP
+    if args.json:
+        _dump(result)
+    else:
+        print(result["digest"] or f"Новых писем нет (просмотрено {result['new']} из {result['total']}).")
+    return 0
+
+
+def _list(args) -> int:
+    db = mail.connect()
+    reading = db.execute("SELECT * FROM readings WHERE finished IS NOT NULL ORDER BY finished DESC LIMIT 1").fetchone()
+    if reading is None:
+        print("(no reading yet)")
+        return 0
+    print(f"reading {reading['id']} · {reading['slot']} · total {reading['total']} · important {reading['important']}")
+    for row in db.execute("SELECT * FROM messages WHERE reading=? ORDER BY ordinal", (reading["id"],)):
+        flag = " ↩" if row["needs_reply"] else ""
+        print(f"{row['ordinal']}. {row['sender']} — {row['subject']}{flag}")
+    return 0
+
+
+def _headers(args) -> int:
+    """Read-only fallback: every folder, metadata only, no classification or seen marks."""
+    _dump(mail.headers(args.hours))
+    return 0
+
+
+def _list_messages(args) -> int:
+    rows = mail.list_messages(args.account, args.mailbox, args.since_ts)
+    _dump(rows)
+    return 0
+
+
+def _unread(args) -> int:
+    result = mail.list_unread(account=args.account, mailbox=args.mailbox, summary_only=args.summary)
+    if args.json:
+        _dump(result)
+    else:
+        print(f"accounts: {len(result['accounts_checked'])}, folders: {result['folders_checked']}, "
+              f"unread entries: {result['unread_entries']}")
+        for folder in result["folders_with_unread"]:
+            print(f"  {folder['account']} / {folder['mailbox']}: {folder['unread']}")
+    return 0
+
+
+def _mark_read(args) -> int:
+    if args.spec_stdin:
+        spec = json.loads(sys.stdin.read())
+        result = mail.mark_read(
+            all_accounts=bool(spec.get("all_accounts")),
+            account=spec.get("account"),
+            mailbox=spec.get("mailbox"),
+            mail_ids=spec.get("mail_ids"),
+        )
+    else:
+        result = mail.mark_read(
+            all_accounts=bool(args.all),
+            account=args.account,
+            mailbox=args.mailbox,
+            mail_ids=args.id or None,
+        )
+    if args.json:
+        _dump(result)
+    else:
+        print(f"accounts: {len(result['accounts_checked'])}, folders: {result['folders_checked']}, "
+              f"marked read: {result['marked_read']}, remaining unread: {result['remaining_unread']}, "
+              f"errors: {len(result['errors'])}")
+    return 0
+
+
+def _read_body(args) -> int:
+    body = mail.read_body(args.account, args.mailbox, args.id)
+    _dump({"body": body}) if args.json else print(body)
+    return 0
+
+
+def _open_reply_raw(args) -> int:
+    spec = json.loads(sys.stdin.read())
+    _dump(mail.open_reply(spec["account"], spec["mailbox"], int(spec["mail_id"]), spec["text"]))
+    return 0
+
+
+def _capture_outgoing(args) -> int:
+    _dump(mail.capture_outgoing(args.id))
+    return 0
+
+
+def _find_sent_raw(args) -> int:
+    spec = json.loads(sys.stdin.read())
+    found = mail.find_sent(spec["account"], spec["subject"], float(spec["since_ts"]))
+    _dump({"found": found})
+    return 0
+
+
+def _show(args) -> int:
+    row = mail.resolve(args.selector)
+    _dump({k: row[k] for k in ("key", "account", "sender", "subject", "received", "important", "needs_reply",
+                               "category", "reason", "summary")})
+    return 0
+
+
+def _draft(args) -> int:
+    result = mail.draft(args.selector, args.instructions or "")
+    print(f"Кому: {result['sender']}\nТема: Re: {result['subject']}\n\n{result['draft']}")
+    return 0
+
+
+def _card(args) -> int:
+    try:
+        result = mail.card(args.selector)
+    except mail.MailAppUnavailable as exc:
+        print(f"error: Mail.app unavailable: {exc}", file=sys.stderr)
+        return EXIT_MAIL_APP
+    _dump(result) if args.json else print(f"От: {result['sender']}\nТема: {result['subject']}\nДата: {result['date']}\n"
+                                          f"Аккаунт: {result['account']}\nКратко: {result['summary']}\n\n{result['body']}\n\n"
+                                          f"Предложенный ответ:\n{result['draft'] or '(черновика нет)'}")
+    return 0
+
+
+def _open_reply(args) -> int:
+    try:
+        result = mail.open_in_mail(args.selector, args.text)
+    except mail.MailAppUnavailable as exc:
+        if args.json:
+            _dump({"opened": False, "reason": f"Mail.app недоступна: {exc}"[:200]})
+        else:
+            print(f"error: Mail.app unavailable: {exc}", file=sys.stderr)
+        return EXIT_MAIL_APP
+    except mail.MailError as exc:
+        if args.json:
+            _dump({"opened": False, "reason": str(exc)[:200]})
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        _dump(result)
+    else:
+        print(f"Черновик ответа открыт в Mail.app (исходящее {result['outgoing_id']}). Ничего не отправлено: "
+              f"после правок скажите «отправь ответ из Mail» — butler-mail reply {args.selector} --from-mail.")
+    return 0
+
+
+def _cancel_awaiting(core, row) -> list[str]:
+    """Earlier approval requests for the same message are void once the draft changed (REQ-009)."""
+    cancelled = []
+    try:
+        pending = core.Client().call("operation.list", states=["awaiting_approval", "requested"], limit=50, persona="butler")
+    except (core.CoreUnavailable, core.CoreError):
+        return cancelled
+    for op in pending or []:
+        params = op.get("params") or {}
+        if op.get("kind") == "mail.reply" and params.get("key") == row["key"]:
+            try:
+                core.Client().call("cancel", operation=op["id"])
+                cancelled.append(op["id"])
+            except (core.CoreUnavailable, core.CoreError):
+                pass
+    return cancelled
+
+
+def _reply(args) -> int:
+    if args.core_operation:
+        result = mail.send(args.selector, args.text or "", args.core_operation, outgoing_id=args.outgoing, sha=args.sha)
+        _dump(result)
+        return 0
+    if not args.from_mail and not args.text:
+        print("error: give --text or --from-mail", file=sys.stderr)
+        return 2
+    core = _core()
+    if core is None or not core.switched("mail"):
+        print("error: replies are sent only through butler-core (the `mail` scenario is off)", file=sys.stderr)
+        return 1
+    row = mail.resolve(args.selector)
+    key = f"mail:reply:{row['key']}"
+    params = {"key": row["key"], "text": args.text, "to": row["sender"], "subject": row["subject"]}
+    if args.from_mail:
+        try:
+            captured = mail.captured_for_review(args.selector)
+        except mail.MailAppUnavailable as exc:
+            print(f"error: Mail.app unavailable: {exc}", file=sys.stderr)
+            return EXIT_MAIL_APP
+        except mail.MailError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        # The final content, as Boris sees it before approving (REQ-009): full text, recipients, account.
+        print("Окончательный текст ответа из Mail.app:\n"
+              f"Кому: {', '.join(captured['to']) or '(не указано)'}" + (f"\nКопия: {', '.join(captured['cc'])}" if captured["cc"] else "") +
+              f"\nОт: {captured['sender']}\nТема: {captured['subject']}\n\n{captured['content']}\n", file=sys.stderr)
+        params = {"key": row["key"], "text": captured["content"], "to": captured["to"], "cc": captured["cc"],
+                  "subject": captured["subject"], "account": captured["sender"], "outgoing_id": captured["outgoing_id"],
+                  "sha": captured["sha"]}
+        key = f"mail:reply:{row['key']}:{captured['sha'][:8]}"
+        cancelled = _cancel_awaiting(core, row)
+        if cancelled:
+            print(f"Прежние запросы подтверждения отменены: {', '.join(cancelled)}", file=sys.stderr)
+    try:
+        op = core.Client().execute("mail.reply", "butler", f"mail:{row['account']}", params,
+                                   key, principal="agent:butler", timeout=120)
+    except core.CoreUnavailable:
+        print("error: butler-core unavailable — nothing sent, retry later", file=sys.stderr)
+        return EXIT_CORE_UNAVAILABLE
+    except core.CoreError as exc:
+        print(f"error: butler-core refused: {exc.code}: {exc.message}", file=sys.stderr)
+        return 1
+    state = op.get("state")
+    if state == "succeeded":
+        _dump({"status": "sent", "operation": op["id"], **(op.get("result") or {})})
+        return 0
+    if state == "awaiting_approval":
+        print(f"Ожидает подтверждения Бориса: текст ответа отправлен ему в Telegram с командой подтверждения "
+              f"(операция {op['id']}, код {op.get('review_code')}). После подтверждения письмо уйдёт само; "
+              f"не повторяйте команду.", file=sys.stderr)
+        return EXIT_AWAITING_OWNER
+    if state == "needs_reconciliation":
+        print(f"error: исход отправки неизвестен (операция {op['id']}); проверьте папку «Отправленные» и "
+              f"подтвердите: butler-core resolve {op['id']} done|not_done", file=sys.stderr)
+        return EXIT_NEEDS_RESOLUTION
+    print(f"error: операция {op['id']}: {state} — {op.get('reason') or 'без причины'}", file=sys.stderr)
+    return 1
+
+
+def _find_sent(args) -> int:
+    row = mail.resolve(args.selector)
+    db = mail.connect()
+    record = db.execute("SELECT created_at, sent_at, sent_subject FROM replies WHERE key=?", (row["key"],)).fetchone()
+    started = record["created_at"] if record else None
+    found = mail.sent_evidence(args.selector, started or (time.time() - 3600)) if started else None
+    result = {"key": row["key"], "started_at": started, "sent_at": record["sent_at"] if record else None,
+              "found": found, "age": None if started is None else round(time.time() - started)}
+    _dump(result) if args.json else print(result)
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="butler-mail", description="Butler mail: digests and approved replies through Mail.app")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status").set_defaults(handler=_status)
+    running = sub.add_parser("running")
+    running.add_argument("--json", action="store_true")
+    running.set_defaults(handler=_running)
+    scan = sub.add_parser("scan")
+    scan.add_argument("--slot", default="manual", choices=("morning", "evening", "manual"))
+    scan.add_argument("--since-ts", type=float)
+    scan.add_argument("--hours", type=float, default=mail.DEFAULT_LOOKBACK_HOURS)
+    scan.add_argument("--json", action="store_true")
+    scan.set_defaults(handler=_scan)
+    sub.add_parser("list").set_defaults(handler=_list)
+    sub.add_parser("folders").set_defaults(handler=lambda args: (_dump(mail.accounts()) or 0))
+    headers = sub.add_parser("headers")
+    headers.add_argument("--hours", type=float, default=24)
+    headers.set_defaults(handler=_headers)
+    list_msgs = sub.add_parser("list-messages")
+    list_msgs.add_argument("--account", required=True)
+    list_msgs.add_argument("--mailbox", required=True)
+    list_msgs.add_argument("--since-ts", type=float, default=0.0)
+    list_msgs.add_argument("--json", action="store_true")
+    list_msgs.set_defaults(handler=_list_messages)
+    unread = sub.add_parser("unread")
+    unread.add_argument("--account")
+    unread.add_argument("--mailbox")
+    unread.add_argument("--summary", action="store_true")
+    unread.add_argument("--json", action="store_true")
+    unread.set_defaults(handler=_unread)
+    mark_read = sub.add_parser("mark-read")
+    mark_read.add_argument("--all", action="store_true")
+    mark_read.add_argument("--account")
+    mark_read.add_argument("--mailbox")
+    mark_read.add_argument("--id", type=int, action="append")
+    mark_read.add_argument("--spec-stdin", action="store_true", help=argparse.SUPPRESS)
+    mark_read.add_argument("--json", action="store_true")
+    mark_read.set_defaults(handler=_mark_read)
+    read_body = sub.add_parser("read-body")
+    read_body.add_argument("--account", required=True)
+    read_body.add_argument("--mailbox", required=True)
+    read_body.add_argument("--id", type=int, required=True)
+    read_body.add_argument("--json", action="store_true")
+    read_body.set_defaults(handler=_read_body)
+    open_reply_raw = sub.add_parser("open-reply-raw")
+    open_reply_raw.add_argument("--spec-stdin", action="store_true")
+    open_reply_raw.add_argument("--json", action="store_true")
+    open_reply_raw.set_defaults(handler=_open_reply_raw)
+    capture_out = sub.add_parser("capture-outgoing")
+    capture_out.add_argument("--id", type=int, required=True)
+    capture_out.add_argument("--json", action="store_true")
+    capture_out.set_defaults(handler=_capture_outgoing)
+    find_sent_raw = sub.add_parser("find-sent-raw")
+    find_sent_raw.add_argument("--spec-stdin", action="store_true")
+    find_sent_raw.add_argument("--json", action="store_true")
+    find_sent_raw.set_defaults(handler=_find_sent_raw)
+    show = sub.add_parser("show")
+    show.add_argument("selector")
+    show.set_defaults(handler=_show)
+    draft = sub.add_parser("draft")
+    draft.add_argument("selector")
+    draft.add_argument("--instructions")
+    draft.set_defaults(handler=_draft)
+    reply = sub.add_parser("reply")
+    reply.add_argument("selector")
+    reply.add_argument("--text")
+    reply.add_argument("--from-mail", action="store_true", help="send the draft edited in Mail.app after approval")
+    reply.add_argument("--core-operation", help=argparse.SUPPRESS)
+    reply.add_argument("--outgoing", type=int, help=argparse.SUPPRESS)
+    reply.add_argument("--sha", help=argparse.SUPPRESS)
+    reply.set_defaults(handler=_reply)
+    card = sub.add_parser("card")
+    card.add_argument("selector")
+    card.add_argument("--json", action="store_true")
+    card.set_defaults(handler=_card)
+    open_reply = sub.add_parser("open-reply")
+    open_reply.add_argument("selector")
+    open_reply.add_argument("--text")
+    open_reply.add_argument("--json", action="store_true")
+    open_reply.set_defaults(handler=_open_reply)
+    find = sub.add_parser("find-sent")
+    find.add_argument("selector")
+    find.add_argument("--json", action="store_true")
+    find.set_defaults(handler=_find_sent)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        return args.handler(args)
+    except mail.MailAppUnavailable as exc:
+        print(f"error: Mail.app unavailable: {exc}", file=sys.stderr)
+        return EXIT_MAIL_APP
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except mail.MailError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

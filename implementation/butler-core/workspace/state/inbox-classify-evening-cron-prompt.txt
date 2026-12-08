@@ -1,0 +1,6 @@
+[Inbox CLASSIFIER — 22:00 CT, QUIET HOURS] Разбери входящие и обнови vault.
+1. ./bin/butler-inbox status. Если pending=0 — заверши коротким ответом "inbox пуст" (НЕ запускай воркер; короткий ответ нужен, чтобы run не падал в error).
+2. Иначе запусти классификатор АСИНХРОННО (НЕ жди — codex-тёрн не должен висеть на wait, это хрупко):
+   BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start classify --project {{HOME}}/.openclaw/workspace-butler --prompt "$(cat {{HOME}}/.openclaw/workspace-butler/state/inbox/classifier-worker-prompt.txt)"
+   НЕ вызывай wait. Заверши коротким финальным ответом: "🌙 Запустил классификатор (N сообщений), quiet hours — без TG-сводки." (этот silent-крон его не доставляет, но он нужен чтобы run не упал).
+По завершении воркера придёт wake (kind=classify) — в quiet hours НЕ шли сводку в Telegram, просто подтверди.

@@ -1,0 +1,16 @@
+Вечерний wrap-up для Бориса.
+
+1. Прочитай сегодняшний Daily Note: {{HOME}}/Documents/KnowledgeDB/Daily Notes/$(date +%Y-%m-%d).md
+2. Прочитай tasks: ./bin/butler-task list active, ./bin/butler-task list inbox.
+3. Прочитай Knowledge заметки добавленные сегодня (find ~/Documents/KnowledgeDB/Knowledge -name "*.md" -mtime -1d).
+
+Сделай wrap-up:
+- Что сделано сегодня (с reference на decisions/events/captured tasks)
+- Что осталось не доделано (carry-over на завтра)
+- Insights дня
+- Советы: что важно не упустить, кому написать, на что обратить внимание
+
+Запиши результат в сегодняшний Daily Note секцию "## Evening wrap-up":
+PYTHONPATH={{HOME}}/.openclaw/workspace-butler python3 -c "from lib import vault; import datetime; vault.daily_append(datetime.date.today(), section='Evening wrap-up', body='<your analysis>', source='cron-evening-analysis')"
+
+Затем короткий summary в Telegram (top 3-5 пунктов, до 300 символов).

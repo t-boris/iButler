@@ -1,0 +1,84 @@
+#!/bin/zsh
+# butler-doctor — preflight check that everything is wired correctly.
+# Run after any change to policies, schema, or manifests.
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+PYTHONPATH="$WORKSPACE"
+export PYTHONPATH
+
+PASS=0
+FAIL=0
+WARN=0
+
+ok()   { echo "  ✅ $1"; PASS=$((PASS+1)); }
+fail() { echo "  ❌ $1"; FAIL=$((FAIL+1)); }
+warn() { echo "  ⚠️  $1"; WARN=$((WARN+1)); }
+
+echo "=== 1. Python deps ==="
+python3 -c "import yaml" 2>/dev/null && ok "pyyaml" || fail "pyyaml not installed (pip3 install pyyaml)"
+
+echo ""
+echo "=== 2. Workspace files ==="
+for f in \
+  CLAUDE.md LESSONS.md \
+  policies/write.yaml policies/cost.yaml policies/safety.yaml \
+  lib/vault.py lib/tasks.py lib/daily.py lib/cost.py \
+  lib/interests.py lib/memory.py lib/bootstrap.py lib/health.py lib/dispatch.py; do
+  [ -f "$WORKSPACE/$f" ] && ok "$f" || fail "missing: $f"
+done
+
+echo ""
+echo "=== 3. Vault reachable ==="
+VAULT=$(python3 -c "from lib import vault; print(vault.vault_root())")
+[ -d "$VAULT" ] && ok "vault at $VAULT" || fail "vault path missing: $VAULT"
+[ -d "$VAULT/Tasks" ] && ok "Tasks/ folder exists" || warn "Tasks/ folder missing"
+[ -d "$VAULT/Knowledge" ] && ok "Knowledge/ folder exists" || warn "Knowledge/ folder missing"
+[ -d "$VAULT/Daily Notes" ] && ok "Daily Notes/ folder exists" || warn "Daily Notes/ folder missing"
+
+echo ""
+echo "=== 4. Policy evaluation smoke test ==="
+python3 -c "
+from lib import vault
+a, r = vault.decide('append', 'Daily Notes/2026-05-26.md')
+assert a == 'allow', f'expected allow, got {a}'
+a, r = vault.decide('any', '/etc/passwd')
+assert a == 'block', f'expected block, got {a}'
+print('  smoke tests passed')
+" && ok "policy engine works" || fail "policy engine smoke test failed"
+
+echo ""
+echo "=== 5. Todoist integration (master task system) ==="
+if grep -q '^TODOIST_API_TOKEN=' "$HOME/.openclaw/.env" 2>/dev/null; then
+  ok "TODOIST_API_TOKEN present in ~/.openclaw/.env"
+  python3 -c "from lib import todoist; n=len(todoist.get_projects()); print(f'  reached Todoist: {n} projects')" 2>/dev/null \
+    && ok "Todoist API reachable" || fail "Todoist API call failed (token invalid or network)"
+else
+  warn "TODOIST_API_TOKEN missing — task management disabled until set"
+fi
+# token must never appear in any log
+TOK=$(grep '^TODOIST_API_TOKEN=' "$HOME/.openclaw/.env" 2>/dev/null | cut -d= -f2- | tr -d '"'\''')
+if [ -n "$TOK" ]; then
+  if grep -rlF "$TOK" "$WORKSPACE/logs" 2>/dev/null | grep -q .; then
+    fail "TODOIST token found in logs/ — investigate leak"
+  else
+    ok "Todoist token not present in logs/"
+  fi
+fi
+unset TOK
+
+echo ""
+echo "=== 6. CLI binaries executable ==="
+for b in butler-task butler-todoist butler-daily butler-status butler-morning butler-review butler-doctor \
+         butler-interest butler-remember butler-recall butler-bootstrap butler-selfcheck butler-dispatch; do
+  [ -x "$WORKSPACE/bin/$b" ] && ok "$b" || warn "$b not executable (chmod +x $WORKSPACE/bin/$b)"
+done
+
+echo ""
+echo "=== 7. Optional integrations ==="
+command -v gh >/dev/null && ok "gh CLI available" || warn "gh CLI missing (brew install gh)"
+command -v codex >/dev/null && ok "codex CLI available (for dispatch architecture/research/docs)" || warn "codex CLI missing — dispatch routes will fall back to claude opus"
+[ -x "$HOME/.local/bin/claude" ] && ok "claude CLI available (for dispatch code/review/tests)" || fail "claude CLI missing"
+
+echo ""
+echo "=== Summary: $PASS pass, $FAIL fail, $WARN warn ==="
+[ $FAIL -gt 0 ] && exit 1 || exit 0

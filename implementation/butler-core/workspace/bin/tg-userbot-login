@@ -1,0 +1,94 @@
+#!/opt/miniconda3/bin/python3
+"""tg-userbot-login — ONE-TIME interactive Telegram login (Boris runs this).
+
+Explicit step-by-step flow (connect → phone → code → optional 2FA) with a connect
+timeout, so a network stall surfaces an error instead of hanging. Produces a
+StringSession stored in ~/.openclaw/secrets/tg-userbot.env (mode 600, dir 700).
+
+api_id + api_hash come from https://my.telegram.org → "API development tools".
+If they're already in the secrets file, this only asks for phone + code.
+
+Security: the session string is FULL access to your Telegram account. It is written
+ONLY to the mode-600 secrets file — never to the vault, git, or logs.
+"""
+import asyncio
+import getpass
+import sys
+from pathlib import Path
+
+SECRETS_DIR = Path.home() / ".openclaw" / "secrets"
+SECRETS = SECRETS_DIR / "tg-userbot.env"
+
+
+def _prompt(msg: str) -> str:
+    sys.stdout.write(msg)
+    sys.stdout.flush()
+    return (sys.stdin.readline() or "").strip()
+
+
+def read_existing() -> dict:
+    env = {}
+    if SECRETS.exists():
+        for line in SECRETS.read_text().splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip()
+    return env
+
+
+async def run(api_id: str, api_hash: str):
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    from telethon.errors import SessionPasswordNeededError
+
+    client = TelegramClient(StringSession(), int(api_id), api_hash)
+    sys.stdout.write("Connecting to Telegram…\n"); sys.stdout.flush()
+    try:
+        await asyncio.wait_for(client.connect(), timeout=30)
+    except asyncio.TimeoutError:
+        sys.exit("Connect timed out after 30s — check network reachability to Telegram (149.154.167.x:443).")
+
+    if not await client.is_user_authorized():
+        phone = _prompt("Your phone in international format (e.g. +1415XXXXXXX): ")
+        if not phone:
+            await client.disconnect(); sys.exit("no phone entered")
+        await client.send_code_request(phone)
+        code = _prompt("Login code Telegram just sent you: ")
+        try:
+            await client.sign_in(phone, code)
+        except SessionPasswordNeededError:
+            pw = getpass.getpass("Two-factor password: ")
+            await client.sign_in(password=pw)
+
+    me = await client.get_me()
+    session_str = client.session.save()
+    await client.disconnect()
+    return me, session_str
+
+
+def main() -> int:
+    env = read_existing()
+    api_id = env.get("API_ID") or _prompt("api_id (from my.telegram.org): ")
+    api_hash = env.get("API_HASH") or _prompt("api_hash: ")
+    if not api_id or not api_hash:
+        sys.exit("api_id and api_hash are required")
+
+    me, session_str = asyncio.run(run(api_id, api_hash))
+    sys.stdout.write(f"\n✓ Logged in as {getattr(me, 'username', None) or me.id}\n")
+
+    SECRETS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    SECRETS.write_text(
+        "# tg-userbot secrets — FULL Telegram account access. Do not commit / share.\n"
+        f"API_ID={api_id}\n"
+        f"API_HASH={api_hash}\n"
+        f"SESSION={session_str}\n"
+    )
+    SECRETS.chmod(0o600)
+    sys.stdout.write(f"✓ Saved to {SECRETS} (mode 600)\n")
+    sys.stdout.write("\nNext: find channel ids with `tg-userbot --discover`, then\n")
+    sys.stdout.write("`butler-ingest map <id> news` for the channels you want.\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""butler-tokens — print today / month / all token spend"""
+import json
+from pathlib import Path
+import datetime as dt
+
+def cost(u):
+    return (u.get('input',0)/1e6*3.0 + u.get('output',0)/1e6*15.0
+            + u.get('cacheWrite',0)/1e6*3.75 + u.get('cacheRead',0)/1e6*0.30)
+
+now = dt.datetime.now()
+today = now.date()
+month_start = today.replace(day=1)
+
+acc = {'today': {}, 'month': {}, 'all': {}}
+for bucket in acc.values():
+    for k in ('input','output','cacheWrite','cacheRead'):
+        bucket[k] = 0
+
+sessions_dir = Path.home() / '.openclaw' / 'agents' / 'butler' / 'sessions'
+for f in sessions_dir.rglob('*.jsonl'):
+    if 'trajectory' in f.name or 'checkpoint' in f.name: continue
+    mtime_date = dt.date.fromtimestamp(f.stat().st_mtime)
+    for line in f.read_text(errors='ignore').splitlines():
+        try:
+            e = json.loads(line)
+            msg = e.get('message', {})
+            u = msg.get('usage', {}) if isinstance(msg, dict) else {}
+            if not u: continue
+            for k in acc['all']:
+                v = u.get(k, 0) or 0
+                acc['all'][k] += v
+                if mtime_date >= month_start: acc['month'][k] += v
+                if mtime_date == today: acc['today'][k] += v
+        except: pass
+
+def fmt(t):
+    tot = sum(t.values())
+    return f"{tot/1000:.1f}K (~${cost(t):.2f})"
+
+print(f"butler tokens — today: {fmt(acc['today'])} · month: {fmt(acc['month'])} · all: {fmt(acc['all'])}")

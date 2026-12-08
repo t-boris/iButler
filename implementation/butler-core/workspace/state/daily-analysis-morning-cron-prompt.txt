@@ -1,0 +1,16 @@
+Утренний обзор для Бориса.
+
+1. Прочитай вчерашний Daily Note: {{HOME}}/Documents/KnowledgeDB/Daily Notes/$(date -v-1d +%Y-%m-%d).md (или предыдущий существующий, если вчерашнего нет).
+2. Прочитай активные задачи: ./bin/butler-task list active, ./bin/butler-task list inbox, ./bin/butler-task list waiting.
+3. Прочитай открытые ADR/decisions из 1-2 активных проектов (Projects/<active>/Decisions.md).
+
+Сделай анализ:
+- Carry-over: что не закончено вчера и переходит на сегодня
+- Приоритеты на сегодня (top 3-5)
+- Insights / советы / что не теряем из виду
+- Conflicts: что может потеряться или провалиться без внимания
+
+Запиши результат в сегодняшний Daily Note секцию "## Morning brief":
+PYTHONPATH={{HOME}}/.openclaw/workspace-butler python3 -c "from lib import vault; import datetime; vault.daily_append(datetime.date.today(), section='Morning brief', body='<your analysis>', source='cron-morning-analysis')"
+
+Затем короткий summary в Telegram (top 3 пункта, до 200 символов).

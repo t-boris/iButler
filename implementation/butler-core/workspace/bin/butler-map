@@ -1,0 +1,23 @@
+#!/opt/miniconda3/bin/python
+"""Render a static OSM map snippet with a pin for a US location."""
+from __future__ import annotations
+import argparse, json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path.home() / ".openclaw" / "workspace-butler"))
+from lib import butler_maps  # noqa: E402
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="butler-map")
+    p.add_argument("query"); p.add_argument("--out", required=True)
+    p.add_argument("--zoom", type=int, default=14)
+    p.add_argument("--label"); p.add_argument("--size", default="1080x1620")
+    a = p.parse_args()
+    w, h = (int(v) for v in a.size.split("x"))
+    try:
+        print(json.dumps(butler_maps.render_map(a.query, a.out, zoom=a.zoom, width=w, height=h, label=a.label), indent=2, ensure_ascii=False))
+    except butler_maps.MapError as e:
+        print(f"error: {e}", file=sys.stderr); return 1
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

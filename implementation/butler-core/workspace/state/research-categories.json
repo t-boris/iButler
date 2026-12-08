@@ -1,0 +1,290 @@
+[
+  {
+    "slug": "ai-models",
+    "title": "AI models",
+    "description": "Релизы, бенчмарки и сравнения фронтир-моделей",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 88,
+    "aliases": []
+  },
+  {
+    "slug": "ai-industry",
+    "title": "AI industry",
+    "description": "Рынок, экономика, регулирование, железо, цены",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 86,
+    "aliases": []
+  },
+  {
+    "slug": "ai-coding",
+    "title": "AI coding",
+    "description": "Кодинг-агенты, инструменты и воркфлоу разработки",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 105,
+    "aliases": []
+  },
+  {
+    "slug": "ai-engineering",
+    "title": "AI engineering",
+    "description": "Построение агентов: память, контекст, MCP, evals, governance",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 62,
+    "aliases": []
+  },
+  {
+    "slug": "vivaa",
+    "title": "VIVAA",
+    "description": "Двусторонний event-experience маркетплейс",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 56,
+    "aliases": []
+  },
+  {
+    "slug": "broker-fabric",
+    "title": "Broker Fabric",
+    "description": "Трейдинг-система: архитектура, данные, исполнение",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 73,
+    "aliases": []
+  },
+  {
+    "slug": "personal",
+    "title": "Personal",
+    "description": "Поездки, недвижимость, здоровье, учёба, дом",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 23,
+    "aliases": []
+  },
+  {
+    "slug": "bread-financial",
+    "title": "Bread Financial",
+    "description": "Работодатель, ServiceNow/Rovo, отчётность",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 19,
+    "aliases": []
+  },
+  {
+    "slug": "butler",
+    "title": "Butler",
+    "description": "Личный ассистент, OpenClaw, персональный стек Бориса",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 21,
+    "aliases": []
+  },
+  {
+    "slug": "business",
+    "title": "Business",
+    "description": "Монетизация, юнит-экономика, платежи, структурирование долей",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 21,
+    "aliases": []
+  },
+  {
+    "slug": "astraweb",
+    "title": "AstraWeb",
+    "description": "natalmystic.com — астрология как продукт",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 16,
+    "aliases": []
+  },
+  {
+    "slug": "science-health",
+    "title": "Science & health",
+    "description": "Биология, медицина, физика",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 14,
+    "aliases": []
+  },
+  {
+    "slug": "design",
+    "title": "Design",
+    "description": "Графика, иконки, SEO, визуальный дизайн",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 7,
+    "aliases": []
+  },
+  {
+    "slug": "devops",
+    "title": "DevOps",
+    "description": "Развёртывание, упаковка, системные баги, инфраструктура",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 8,
+    "aliases": []
+  },
+  {
+    "slug": "legawrite",
+    "title": "LegaWrite",
+    "description": "Trademark opposition и legal-tech",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 8,
+    "aliases": []
+  },
+  {
+    "slug": "misc",
+    "title": "Misc",
+    "description": "Не попало ни в одну категорию",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 2,
+    "aliases": []
+  },
+  {
+    "slug": "sirius-art",
+    "title": "Sirius Art",
+    "description": "Лазерная гравировка по металлу",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 10,
+    "aliases": []
+  },
+  {
+    "slug": "crypto",
+    "title": "crypto",
+    "description": "",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 1,
+    "aliases": []
+  },
+  {
+    "slug": "hobby",
+    "title": "hobby",
+    "description": "",
+    "created_at": "2026-08-03T16:04:19",
+    "count": 1,
+    "aliases": []
+  },
+  {
+    "slug": "ai-regulation",
+    "title": "AI regulation",
+    "description": "Article 50 и обязательства GPAI вступили в силу 2 авг 2026; Борис публикует AI-видео и строит несколько AI-продуктов — тема не покрыта (mode=new)",
+    "created_at": "2026-08-09T11:11:11",
+    "count": 8,
+    "aliases": []
+  },
+  {
+    "slug": "ai-media",
+    "title": "ai-media",
+    "description": "Пробел в базе; Seedance собрал ИИ-режиссёра (авг-2026), тема совпадает с интересом к AI-видео и напрямую применима к собственному news-video пайплайну Butler (Veo/TTS)",
+    "created_at": "2026-08-11T11:06:06",
+    "count": 11,
+    "aliases": []
+  },
+  {
+    "slug": "ai-security",
+    "title": "ai-security",
+    "description": "Первая offense-grade кибермодель — новый класс dual-use риска; отдельно от общих отчётов по GPT-5.6",
+    "created_at": "2026-08-12T08:03:44",
+    "count": 44,
+    "aliases": []
+  },
+  {
+    "slug": "ai-infrastructure",
+    "title": "AI infrastructure",
+    "description": "Крупнейшая AI-инфра сделка недели (17 авг); прямое попадание в интерес 'Market analysis' (deep) + business",
+    "created_at": "2026-08-19T08:03:44",
+    "count": 11,
+    "aliases": []
+  },
+  {
+    "slug": "verdery",
+    "title": "verdery",
+    "description": "Новый проект Boris (grow-garden/Verdery, реализован до Phase 9) без единого research-отчёта; матчит приоритетный интерес market analysis",
+    "created_at": "2026-09-01T11:07:13",
+    "count": 1,
+    "aliases": []
+  },
+  {
+    "slug": "ai-education",
+    "title": "ai-education",
+    "description": "",
+    "created_at": "2026-09-02T14:34:13",
+    "count": 3,
+    "aliases": []
+  },
+  {
+    "slug": "makro-i-rynki",
+    "title": "Макро и рынки",
+    "description": "",
+    "created_at": "2026-09-03T14:38:21",
+    "count": 5,
+    "aliases": []
+  },
+  {
+    "slug": "family-builder",
+    "title": "Family Builder",
+    "description": "Прототип 3D-сцены готов и в активной работе (чат 2026-09-07/08); по проекту ещё нет ни одного research-отчёта",
+    "created_at": "2026-09-10T11:09:01",
+    "count": 6,
+    "aliases": []
+  },
+  {
+    "slug": "ai-biznes-i-rynki",
+    "title": "AI бизнес и рынки",
+    "description": "Совпадает с интересом Boris 'Market analysis / unit-экономика'; крупный сдвиг в финансировании AI на этой неделе",
+    "created_at": "2026-09-13T08:03:25",
+    "count": 1,
+    "aliases": []
+  },
+  {
+    "slug": "ai-safety",
+    "title": "ai-safety",
+    "description": "",
+    "created_at": "2026-09-17T14:22:54",
+    "count": 1,
+    "aliases": []
+  },
+  {
+    "slug": "ai-agents",
+    "title": "ai-agents",
+    "description": "Boris asked to research TypeSafe AI's System One/JEV announcement and potential use in his projects",
+    "created_at": "2026-09-17T20:46:32",
+    "count": 20,
+    "aliases": []
+  },
+  {
+    "slug": "ai-economics",
+    "title": "AI economics",
+    "description": "22.09 сделки Nvidia-OpenAI расширяются; 'круговое' финансирование под вопросом — market-analysis тема из интересов Бориса",
+    "created_at": "2026-09-23T08:03:45",
+    "count": 7,
+    "aliases": []
+  },
+  {
+    "slug": "ai-rynok-i-ekonomika",
+    "title": "AI рынок и экономика",
+    "description": "Boris: market analysis — приоритетная deep-research тема; свежий триггер — сделка OpenAI–Cerebras $20B с equity",
+    "created_at": "2026-09-26T18:04:46",
+    "count": 1,
+    "aliases": []
+  },
+  {
+    "slug": "physical-ai",
+    "title": "Physical AI",
+    "description": "",
+    "created_at": "2026-10-04T14:14:51",
+    "count": 0,
+    "aliases": []
+  },
+  {
+    "slug": "sirius-sound",
+    "title": "sirius-sound",
+    "description": "Папка идеи обновлена сегодня до ред.2.0 (план сборки+IP-стратегия); нужен прайор-арт перед прототипом/патентом",
+    "created_at": "2026-10-05T11:07:30",
+    "count": 6,
+    "aliases": []
+  },
+  {
+    "slug": "engine-magnet-diagnostic",
+    "title": "engine-magnet-diagnostic",
+    "description": "В vault лежит инвесторская питч-дека Engine Magnet, но валидации рынка/технологии нет; why-now: EV-переход + рост спроса на predictive maintenance + зрелость ML для временных рядов",
+    "created_at": "2026-10-27T11:08:49",
+    "count": 1,
+    "aliases": []
+  },
+  {
+    "slug": "fittunes",
+    "title": "fittunes",
+    "description": "Техплан FitTunes опирается на статью 2024 г.; генерация музыки с тех пор скакнула (Suno/Udio/ElevenLabs) — нужно решение build-vs-license до вложения в разработку",
+    "created_at": "2026-10-27T11:08:59",
+    "count": 1,
+    "aliases": []
+  }
+]

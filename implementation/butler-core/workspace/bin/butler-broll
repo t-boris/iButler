@@ -1,0 +1,19 @@
+#!/opt/miniconda3/bin/python
+"""Manage the openly-licensed b-roll library for AI Butler News."""
+from __future__ import annotations
+import argparse, json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path.home() / ".openclaw" / "workspace-butler"))
+from lib import butler_broll  # noqa: E402
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="butler-broll")
+    sub = parser.add_subparsers(dest="command", required=True)
+    b = sub.add_parser("build"); b.set_defaults(handler=lambda a: butler_broll.build_library())
+    l = sub.add_parser("list"); l.add_argument("--theme"); l.set_defaults(handler=lambda a: butler_broll.list_library(a.theme))
+    args = parser.parse_args()
+    print(json.dumps(args.handler(args), indent=2, ensure_ascii=False))
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

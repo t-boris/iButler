@@ -1,0 +1,171 @@
+#!/bin/zsh
+# butler-tasks-html — render all tasks as ONE self-contained, filterable HTML file
+# (data + CSS + JS inline). The butler sends it to Boris as a Telegram document;
+# he taps it → opens in the browser → filterable task board. No server, no tunnel.
+# Prints the file path on stdout.
+#
+# Data source: the Todoist mirror cache (state/todoist-cache.json), which is the
+# master task system reflected locally. Run `butler-todoist sync` to refresh it.
+#
+# Usage:  butler-tasks-html            → writes state/tasks-view/tasks-<date>.html, prints path
+#         butler-tasks-html --open     → also `open` it locally (debug)
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export WORKSPACE
+export PYTHONPATH="$WORKSPACE"
+cd "$WORKSPACE"
+
+python3 - "$@" <<'PY'
+import sys, os, json, datetime as dt, html
+from lib import tasksync
+
+OUT_DIR = os.path.join(os.environ.get("WORKSPACE", os.path.expanduser("~/.openclaw/workspace-butler")), "state", "tasks-view")
+os.makedirs(OUT_DIR, exist_ok=True)
+
+cache = tasksync.load_cache()
+raw = cache.get("tasks", [])
+
+today = dt.date.today()
+def due_class(due: str) -> str:
+    if not due:
+        return "none"
+    try:
+        d = dt.date.fromisoformat(due[:10])
+    except ValueError:
+        return "none"
+    delta = (d - today).days
+    if delta < 0:   return "overdue"
+    if delta == 0:  return "today"
+    if delta <= 7:  return "week"
+    return "later"
+
+tasks = []
+for t in raw:
+    # hide the butler workflow labels from the board chips
+    labels = [l for l in (t.get("labels") or []) if l not in (tasksync.WAITING_LABEL, tasksync.ACTIVE_LABEL)]
+    tasks.append({
+        "title": t.get("content", ""),
+        "bucket": t.get("bucket", "inbox"),
+        "done": bool(t.get("done")),
+        "project": t.get("project", ""),
+        "due": t.get("due") or "",
+        "priority": t.get("priority", 1),
+        "labels": labels,
+        "dueClass": due_class(t.get("due") or ""),
+    })
+
+projects = sorted({t["project"] for t in tasks if t["project"]})
+gen_at = (cache.get("last_pull") or "").replace("T", " ")[:16] or dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+data_json = json.dumps(tasks, ensure_ascii=False)
+
+HTML = """<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Задачи · __COUNT__</title>
+<style>
+:root{--bg:#0f1115;--card:#1a1d24;--mut:#8b93a7;--fg:#e7eaf0;--line:#262b35;--acc:#5b8cff;
+--over:#ff5d6c;--today:#ffb84d;--week:#5ad0a4;--later:#7b8194;--p4:#ff5d6c;--p3:#ffb84d;--p2:#5b8cff;}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
+font:15px/1.45 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:880px;margin:0 auto;padding:18px 14px 60px}
+h1{font-size:20px;margin:0 0 2px}.sub{color:var(--mut);font-size:12.5px;margin-bottom:14px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;position:sticky;top:0;
+background:var(--bg);padding:8px 0;z-index:5;border-bottom:1px solid var(--line)}
+input,select{background:var(--card);color:var(--fg);border:1px solid var(--line);
+border-radius:9px;padding:8px 10px;font-size:14px;outline:none}
+input{flex:1;min-width:140px}input:focus,select:focus{border-color:var(--acc)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+.chip{background:var(--card);border:1px solid var(--line);color:var(--mut);border-radius:999px;
+padding:5px 11px;font-size:12.5px;cursor:pointer;user-select:none}
+.chip.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.grp{margin:18px 0 6px;color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+.card{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--later);
+border-radius:11px;padding:11px 13px;margin-bottom:9px}
+.card.overdue{border-left-color:var(--over)}.card.today{border-left-color:var(--today)}
+.card.week{border-left-color:var(--week)}
+.t{font-size:14.5px;margin-bottom:6px}.t.done{text-decoration:line-through;color:var(--mut)}
+.meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tag{font-size:11.5px;padding:2px 8px;border-radius:6px;background:#222734;color:var(--mut)}
+.tag.proj{background:#23314f;color:#a9c2ff}
+.tag.lbl{background:#2a2438;color:#c9b3ff}
+.pri{font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;background:#23262e;color:var(--later)}
+.pri.p4{background:#3a1d22;color:var(--p4)}.pri.p3{background:#3a2f1c;color:var(--p3)}.pri.p2{background:#1c2540;color:var(--p2)}
+.due{font-size:11.5px;padding:2px 8px;border-radius:6px;font-weight:600}
+.due.overdue{background:#3a1d22;color:var(--over)}.due.today{background:#3a2f1c;color:var(--today)}
+.due.week{background:#1d3a30;color:var(--week)}.due.later{background:#23262e;color:var(--later)}
+.empty{color:var(--mut);text-align:center;padding:40px 0}
+</style></head><body><div class="wrap">
+<h1>📋 Задачи · <span id="cnt">__COUNT__</span></h1>
+<div class="sub">Todoist · синхронизировано __GEN__</div>
+<div class="bar">
+ <input id="q" placeholder="Поиск по тексту…">
+ <select id="proj"><option value="">Все проекты</option>__PROJOPTS__</select>
+ <select id="sort"><option value="due">Сорт: по дедлайну</option><option value="proj">по проекту</option><option value="pri">по приоритету</option></select>
+</div>
+<div class="chips" id="chips">
+ <span class="chip on" data-f="all">Все</span>
+ <span class="chip" data-f="overdue">🔴 Просрочено</span>
+ <span class="chip" data-f="today">🟠 Сегодня</span>
+ <span class="chip" data-f="week">🟢 Неделя</span>
+ <span class="chip" data-f="active">Active</span>
+ <span class="chip" data-f="inbox">Inbox</span>
+ <span class="chip" data-f="waiting">Waiting</span>
+ <span class="chip" data-f="done">Done</span>
+</div>
+<div id="list"></div></div>
+<script>
+const TASKS=__DATA__;let F='all',Q='',P='',S='due';
+const dueOrder={overdue:0,today:1,week:2,later:3,none:4};
+const dueLbl={overdue:'просрочено',today:'сегодня',week:'≤7 дней',later:'позже',none:'без срока'};
+function esc(s){return (s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function match(t){
+ if(Q&&!(t.title.toLowerCase().includes(Q)||(t.project||'').toLowerCase().includes(Q)))return false;
+ if(P&&t.project!==P)return false;
+ if(F==='all')return true;
+ if(['overdue','today','week'].includes(F))return t.dueClass===F;
+ return t.bucket===F;
+}
+function render(){
+ let r=TASKS.filter(match);
+ r.sort((a,b)=> S==='proj' ? (a.project||'я').localeCompare(b.project||'я')||dueOrder[a.dueClass]-dueOrder[b.dueClass]
+              : S==='pri' ? (b.priority-a.priority)||dueOrder[a.dueClass]-dueOrder[b.dueClass]
+                          : dueOrder[a.dueClass]-dueOrder[b.dueClass]||(a.due||'').localeCompare(b.due||''));
+ document.getElementById('cnt').textContent=r.length;
+ const L=document.getElementById('list');
+ if(!r.length){L.innerHTML='<div class="empty">Ничего не найдено</div>';return}
+ let html='',grp=null;
+ for(const t of r){
+   const g = S==='proj' ? (t.project||'Без проекта') : S==='pri' ? ('Приоритет '+t.priority) : dueLbl[t.dueClass];
+   if(g!==grp){grp=g;html+='<div class="grp">'+esc(grp)+'</div>'}
+   html+='<div class="card '+t.dueClass+'"><div class="t'+(t.done?' done':'')+'">'+esc(t.title)+'</div><div class="meta">';
+   if(t.priority>1)html+='<span class="pri p'+t.priority+'">P'+t.priority+'</span>';
+   if(t.project)html+='<span class="tag proj">'+esc(t.project)+'</span>';
+   html+='<span class="tag">'+esc(t.bucket)+'</span>';
+   for(const l of (t.labels||[]))html+='<span class="tag lbl">@'+esc(l)+'</span>';
+   if(t.due)html+='<span class="due '+t.dueClass+'">📅 '+esc(t.due)+'</span>';
+   html+='</div></div>';
+ }
+ L.innerHTML=html;
+}
+document.getElementById('q').addEventListener('input',e=>{Q=e.target.value.toLowerCase();render()});
+document.getElementById('proj').addEventListener('change',e=>{P=e.target.value;render()});
+document.getElementById('sort').addEventListener('change',e=>{S=e.target.value;render()});
+document.querySelectorAll('.chip').forEach(c=>c.addEventListener('click',()=>{
+ document.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));c.classList.add('on');F=c.dataset.f;render()}));
+render();
+</script></body></html>"""
+
+projopts = "".join(f'<option value="{html.escape(p)}">{html.escape(p)}</option>' for p in projects)
+out = (HTML.replace("__COUNT__", str(len(tasks)))
+           .replace("__GEN__", html.escape(gen_at))
+           .replace("__PROJOPTS__", projopts)
+           .replace("__DATA__", data_json))
+
+path = os.path.join(OUT_DIR, f"tasks-{today.isoformat()}.html")
+with open(path, "w", encoding="utf-8") as f:
+    f.write(out)
+print(path)
+if "--open" in sys.argv:
+    os.system(f'open "{path}"')
+PY

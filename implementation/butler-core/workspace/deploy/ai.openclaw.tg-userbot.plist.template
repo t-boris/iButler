@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  tg-userbot service (Telegram message ingest, Phase 1).
+  Load ONLY after `tg-userbot-login` has created ~/.openclaw/secrets/tg-userbot.env.
+
+  Install:
+    cp ~/.openclaw/workspace-butler/deploy/ai.openclaw.tg-userbot.plist ~/Library/LaunchAgents/
+    launchctl load -w ~/Library/LaunchAgents/ai.openclaw.tg-userbot.plist
+  Stop/unload:
+    launchctl unload -w ~/Library/LaunchAgents/ai.openclaw.tg-userbot.plist
+-->
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>ai.openclaw.tg-userbot</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>15</integer>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/opt/miniconda3/bin/python3</string>
+      <string>{{HOME}}/.openclaw/workspace-butler/bin/tg-userbot</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>{{HOME}}/.openclaw/workspace-butler</string>
+    <key>StandardOutPath</key>
+    <string>{{HOME}}/Library/Logs/openclaw/tg-userbot.log</string>
+    <key>StandardErrorPath</key>
+    <string>{{HOME}}/Library/Logs/openclaw/tg-userbot.log</string>
+  </dict>
+</plist>
