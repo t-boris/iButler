@@ -250,9 +250,33 @@ def wave_backburner(content):
     content["limits"]["workers"]["backburner"] = 1
 
 
+def wave_retention_and_reports(content):
+    """Feature butler-retention-janitor-and-weekly-health-and-cost (REQ-001..003, DEC-001..009).
+
+    Ships the scheduled retention janitor INACTIVE by default (DEC-001, DEC-007) with owner-approved
+    retention defaults so the owner can review a dry run and explicitly activate cleanup. Enables
+    gateway.log rotation + >=7d detailed log archiving (REQ-002) and Sunday 10:00 America/Chicago
+    weekly health & cost reporting to Display and Telegram (REQ-003, DEC-008).
+    """
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from butler_core.gateway_logs import default_config as default_gateway_logs_config
+    from butler_core.retention import default_config as default_retention_config
+    from butler_core.weekly_report import default_config as default_weekly_report_config
+
+    content["scenarios"].setdefault("retention", {"enabled": False})
+    content["scenarios"].setdefault("gateway_logs", {"enabled": True})
+    content["scenarios"].setdefault("weekly_report", {"enabled": True})
+    content.setdefault("retention", default_retention_config(home=HOME))
+    content.setdefault("gateway_logs", default_gateway_logs_config(home=HOME))
+    content.setdefault("weekly_report", default_weekly_report_config(home=HOME))
+    content["delivery"]["initiative"]["report"] = {"per_day": 4, "interval": 0}
+    content["limits"]["workers"]["maintenance"] = 1
+
+
 # Applied in order on top of ConfigVersion v1; each wave adds only what its decisions approve.
 WAVES = (wave_dispatch, bamberg_exports, wave_delivery, wave_todoist, wave_media, wave_mail, wave_knowledge, wave_ingest,
-         wave_ambient, wave_tetyana, wave_system3, wave_backburner)
+         wave_ambient, wave_tetyana, wave_system3, wave_backburner, wave_retention_and_reports)
 
 FAILED_QUEUE = Path.home() / ".openclaw/delivery-queue/failed"
 # Errors the gateway or Telegram raised before anything was transmitted; everything else is uncertain.
@@ -396,10 +420,58 @@ def write_runtime_config(path=RUNTIME_CONFIG, *, home=HOME, openclaw_config=OPEN
     return target, hashlib.sha256(target.read_bytes()).hexdigest(), payload
 
 
+def _read_active_config(state=STATE):
+    """Read the currently active ConfigVersion from core.sqlite3 (if present) so deploys preserve owner switches."""
+    db_path = Path(state) / "core.sqlite3"
+    if not db_path.is_file():
+        return None
+    import sqlite3
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT value FROM meta WHERE key='active_config'").fetchone()
+            if not row:
+                return None
+            cfg_row = con.execute("SELECT content FROM config_versions WHERE version=?", (int(row[0]),)).fetchone()
+            return json.loads(cfg_row[0]) if cfg_row else None
+        finally:
+            con.close()
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+
+
+def _preserve_owner_overrides(content, active):
+    """Keep owner-activated switches and retention rules across deployments without reverting them to defaults."""
+    if not isinstance(active, dict):
+        return content
+    active_scenarios = active.get("scenarios")
+    if isinstance(active_scenarios, dict):
+        for name in ("backburner", "retention"):
+            if isinstance(active_scenarios.get(name), dict) and type(active_scenarios[name].get("enabled")) is bool:
+                content.setdefault("scenarios", {})[name] = {"enabled": active_scenarios[name]["enabled"]}
+    if isinstance(active.get("retention"), dict) and active["retention"]:
+        # Preserve owner-approved rule parameters and activation hashes while merging any newly added defaults.
+        merged = dict(content.get("retention") or {})
+        merged_rules = dict(merged.get("rules") or {})
+        for key, value in active["retention"].items():
+            if key != "rules":
+                merged[key] = value
+        active_rules = active["retention"].get("rules")
+        if isinstance(active_rules, dict):
+            for cat, rule in active_rules.items():
+                if isinstance(rule, dict):
+                    merged_rules[cat] = dict(rule)
+        merged["rules"] = merged_rules
+        content["retention"] = merged
+    return content
+
+
 def write_config():
     has_state = (STATE / "core.sqlite3").exists()
     # The very first start activates v1 exactly (DEC-050); later deployments add the waves offline (DEC-060).
     content = desired_config() if has_state else initial_config()
+    if has_state:
+        _preserve_owner_overrides(content, _read_active_config(STATE))
     text = json.dumps(content, ensure_ascii=False, indent=2) + "\n"
     target = STATE / ("config-generated.json" if has_state else "bootstrap-config.json")
     target.write_text(text)

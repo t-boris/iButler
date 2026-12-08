@@ -172,6 +172,31 @@ class Server:
             "backup.status": (lambda p, c: self.backup.status(), ALL),
             "cron.reconcile": (lambda p, c: self.cron.reconcile(), ALL),
             "mail.query": (lambda p, c: core.mail_query(p), ALL),
+            "retention.status": (lambda p, c: core.retention.status(), ALL),
+            "retention.dry_run": (lambda p, c: core.retention.dry_run(
+                categories=p.get("categories"), include_inactive=bool(p.get("include_inactive", True))), ALL),
+            "retention.run": (lambda p, c: core.retention.run(
+                trigger="manual", categories=p.get("categories"), force_dry_run=bool(p.get("dry_run", False)),
+                notify_on_run=bool(p.get("notify", False))), ("terminal",)),
+            "retention.activate": (lambda p, c: core.activate_retention(
+                categories=p.get("categories"), actor=self.principal(c)), ("terminal",)),
+            "retention.deactivate": (lambda p, c: core.deactivate_retention(
+                categories=p.get("categories"), actor=self.principal(c)), ("terminal",)),
+            "retention.pin": (lambda p, c: core.retention.pin(
+                p["path"], self.principal(c), p.get("reason", "")), ("terminal",)),
+            "retention.unpin": (lambda p, c: core.retention.unpin(p["path"]), ("terminal",)),
+            "retention.pins": (lambda p, c: core.retention.list_pins(), ALL),
+            "retention.close_dead_letter": (lambda p, c: core.retention.close_dead_letter(
+                p["record_id"], self.principal(c), disposition=p.get("disposition", "owner_closed"),
+                reason=p.get("reason", "")), ("terminal",)),
+            "retention.history": (lambda p, c: core.retention.history(limit=int(p.get("limit", 10))), ALL),
+            "gateway_logs.status": (lambda p, c: core.gateway_logs.status(), ALL),
+            "gateway_logs.run": (lambda p, c: core.gateway_logs.run(), ("terminal",)),
+            "weekly_report.generate": (lambda p, c: core.weekly_report.generate(
+                period_start=p.get("period_start"), period_end=p.get("period_end")), ALL),
+            "weekly_report.deliver": (lambda p, c: core.weekly_report.deliver(trigger="manual"), ("terminal",)),
+            "weekly_report.latest": (lambda p, c: core.weekly_report.latest(), ALL),
+            "weekly_report.history": (lambda p, c: core.weekly_report.history(limit=int(p.get("limit", 10))), ALL),
         }
 
     @staticmethod

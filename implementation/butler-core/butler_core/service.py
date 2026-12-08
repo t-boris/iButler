@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import __version__
 from .adapters.base import Ambiguous, NotDispatched, Rejected
+from .adapters.display import DisplayClient
 from .approvals import Approvals, review_code
 from .adapters.gateway import GatewayControl
 from .attention import Attention
@@ -27,11 +28,14 @@ from .delivery import Delivery
 from .diagnostics import Diagnostics
 from .events import Events
 from .feedback import Feedback
+from .gateway_logs import GatewayLogManager, default_config as default_gateway_logs_config
 from .operations import OperationError, Operations
 from .policy import Policy
+from .retention import RetentionJanitor, activate_rules, default_config as default_retention_config
 from .routing import STATE_RU, Rules, Shadow, short
 from .store import StorageExhausted, Store, dumps, loads, new_id
 from .tasks import TaskError, Tasks
+from .weekly_report import WeeklyReportService, default_config as default_weekly_report_config
 from .workers import Scheduler
 
 BACKBURNER_CYCLE = "backburner.cycle"
@@ -42,7 +46,7 @@ REJECTED_TEXT = "⚠️ Не могу принять сообщение: хра�
 
 class Core:
     def __init__(self, root, *, adapters=None, transports=None, clock=time.time, model=None, reserve=None,
-                 interval=0.25, gateway=None):
+                 interval=0.25, gateway=None, display_client=None):
         self.root = Path(root)
         self.clock = clock
         kwargs = {} if reserve is None else {"reserve": reserve}
@@ -67,6 +71,13 @@ class Core:
         self.feedback = Feedback(self.store, clock)
         self.attention = Attention(self)
         self.channels = ChannelWatchdog(self, control=gateway or GatewayControl())
+        self.display_client = display_client
+        self.retention = RetentionJanitor(self.store, self.diagnostics, self._retention_config,
+                                          notify=self._retention_notify, clock=clock)
+        self.gateway_logs = GatewayLogManager(self.store, self.diagnostics, self._gateway_logs_config, clock=clock)
+        self.weekly_report = WeeklyReportService(self.store, self.diagnostics, self._weekly_report_config,
+                                                 present_display=self._present_display,
+                                                 send_telegram=self._weekly_report_telegram, clock=clock)
         self.rules = Rules(self)
         self.shadow = Shadow(self.store, self.config, model, clock)
         self.scheduler = Scheduler(self, interval=interval, clock=clock)
@@ -92,6 +103,18 @@ class Core:
         self.scheduler.every(600, "reconcile-recheck", self.recheck_unresolved, delay=90)
         self.scheduler.every(600, "attention", self.attention.maybe_send)
         self.scheduler.every(120, "channel-watchdog", self.channels.tick, delay=60)
+        self.scheduler.every(600, "gateway-logs",
+                             lambda: self.scheduler.pool("maintenance").submit("gateway-logs",
+                                                                               self.gateway_logs.maybe_run),
+                             delay=30)
+        self.scheduler.every(600, "retention",
+                             lambda: self.scheduler.pool("maintenance").submit("retention",
+                                                                               self.retention.maybe_run),
+                             delay=150)
+        self.scheduler.every(600, "weekly-report",
+                             lambda: self.scheduler.pool("maintenance").submit("weekly-report",
+                                                                               self.weekly_report.maybe_run),
+                             delay=180)
         if workers:
             self.scheduler.start()
         self.ready_at = self.clock()
@@ -700,6 +723,71 @@ class Core:
                              " ORDER BY at DESC LIMIT 1", (principal, channel))
         return row[0] if row else None
 
+    # -- retention, gateway logs & weekly reports ------------------------------------
+
+    def _retention_config(self):
+        _, content = self.config.active()
+        cfg = (content or {}).get("retention") or default_retention_config()
+        return self.config.enabled("retention"), cfg
+
+    def _retention_notify(self, text, key):
+        return self.notify("butler", text, "report", key)
+
+    def _gateway_logs_config(self):
+        _, content = self.config.active()
+        cfg = (content or {}).get("gateway_logs") or default_gateway_logs_config()
+        return self.config.enabled("gateway_logs"), cfg
+
+    def _weekly_report_config(self):
+        _, content = self.config.active()
+        cfg = dict((content or {}).get("weekly_report") or default_weekly_report_config())
+        cfg["enabled"] = self.config.enabled("weekly_report")
+        return cfg
+
+    def _weekly_report_telegram(self, text, *, key):
+        return self.notify("butler", text, "report", key)
+
+    def _present_display(self, card, *, replaces=None):
+        client = self.display_client
+        if client is None:
+            cfg = self._weekly_report_config()
+            client = DisplayClient(socket_path=cfg.get("display_socket"))
+        return client.present(card, replaces=replaces)
+
+    def activate_retention(self, categories=None, actor="terminal:owner"):
+        """Explicit owner activation of approved retention rules (DEC-001, DEC-007)."""
+        import copy
+        _, active = self.config.active()
+        if not active:
+            raise ValueError("no active configuration")
+        updated = copy.deepcopy(active)
+        retention_cfg = updated.get("retention") or default_retention_config()
+        updated["retention"] = activate_rules(retention_cfg, categories=categories)
+        updated.setdefault("scenarios", {})["retention"] = {"enabled": True}
+        proposed = self.config.propose(updated, actor)
+        version = self.config.activate(proposed["version"], actor)
+        return {"version": version, "status": self.retention.status()}
+
+    def deactivate_retention(self, categories=None, actor="terminal:owner"):
+        """Disable scheduled retention cleanup globally or for selected categories."""
+        import copy
+        _, active = self.config.active()
+        if not active:
+            raise ValueError("no active configuration")
+        updated = copy.deepcopy(active)
+        if categories:
+            rules = updated.setdefault("retention", default_retention_config()).setdefault("rules", {})
+            for cat in categories:
+                if cat in rules and isinstance(rules[cat], dict):
+                    rules[cat]["enabled"] = False
+            if not any(isinstance(r, dict) and r.get("enabled") for r in rules.values()):
+                updated.setdefault("scenarios", {})["retention"] = {"enabled": False}
+        else:
+            updated.setdefault("scenarios", {})["retention"] = {"enabled": False}
+        proposed = self.config.propose(updated, actor)
+        version = self.config.activate(proposed["version"], actor)
+        return {"version": version, "status": self.retention.status()}
+
     # -- diagnostics ------------------------------------------------------------------
 
     def doctor(self):
@@ -710,6 +798,7 @@ class Core:
         last_backup = self.store.meta("backup_last")
         seen = self.store.meta("bridge_seen")
         now = self.clock()
+        latest_weekly = self.weekly_report.latest()
         return {"core": __version__, "python": platform.python_version(), "schema": self.store.schema_version,
                 "config": version, "started_at": self.started_at, "ready_at": self.ready_at,
                 "tasks": counts, "operations": ops, "deliveries": deliveries,
@@ -721,6 +810,11 @@ class Core:
                 "system1": {"mode": self.shadow.mode(), "model": getattr(self.shadow.model, "health", lambda: None)(),
                             "shadow": self.shadow.report()[:6]},
                 "system3": self.lessons.snapshot(),
+                "retention": self.retention.status(),
+                "gateway_logs": self.gateway_logs.status(),
+                "weekly_report": {"enabled": self.config.enabled("weekly_report"),
+                                  "latest_period": (latest_weekly or {}).get("period_key"),
+                                  "last_week": self.store.meta("weekly_report_last_week")},
                 "adapters": sorted(self.adapters),
                 "scenarios": {k: v.get("enabled") for k, v in (content or {}).get("scenarios", {}).items()}}
 
