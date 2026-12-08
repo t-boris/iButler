@@ -58,10 +58,20 @@ OPENAI_TTS_CLI = str(Path.home() / ".codex" / "skills" / "speech" / "scripts" / 
 ALLOWED_TTS_PROVIDERS = {"edge", "macos", "openai", "none"}
 # Free Microsoft neural voices via edge-tts; no API key and no billing involved.
 EDGE_TTS_DEFAULT_VOICE = "ru-RU-DmitryNeural"
+# Free neural Multilingual edge-tts backups when a locale-specific voice refuses
+# connections (BUG-034: ru-RU-DmitryNeural / ru-RU-SvetlanaNeural close WebSocket 1006
+# on Russian paragraphs while Multilingual neural voices synthesize them cleanly).
+EDGE_TTS_FALLBACK_VOICES: dict[str, tuple[str, ...]] = {
+    "ru-RU-DmitryNeural": ("en-US-AndrewMultilingualNeural", "en-US-BrianMultilingualNeural"),
+    "ru-RU-SvetlanaNeural": ("en-US-AvaMultilingualNeural", "en-US-EmmaMultilingualNeural"),
+}
 EDGE_TTS_BASELINE_WPM = 175
 # The service sometimes closes a connection before sending audio; a retry succeeds.
 EDGE_TTS_ATTEMPTS = 3
 EDGE_TTS_RETRY_SECONDS = 2.0
+# Stop re-probing a specific edge voice for the rest of the render after this many
+# consecutive whole-scene failures (BUG-034).
+EDGE_TTS_CIRCUIT_BREAKER_THRESHOLD = 2
 MACOS_FALLBACK_VOICE = "Milena"
 DEFAULT_TTS_VOICES = {"edge": EDGE_TTS_DEFAULT_VOICE, "macos": MACOS_FALLBACK_VOICE, "openai": "cedar"}
 OPENCLAW = "/opt/homebrew/bin/openclaw"
@@ -2795,6 +2805,24 @@ def _require_audible_audio(path: Path) -> None:
         raise RenderError(f"narration is silent or audio level cannot be determined: {path}")
 
 
+def _voice_health_key(provider: str, provider_voice: str) -> str:
+    return f"{provider}:{provider_voice}"
+
+
+def _voice_health_state(voice_health: dict[str, Any] | None, provider: str, provider_voice: str) -> tuple[int, str]:
+    """Return ``(consecutive_scene_failures, last_reason)`` for one specific voice."""
+    if voice_health is None:
+        return 0, ""
+    entry = voice_health.get(_voice_health_key(provider, provider_voice))
+    if isinstance(entry, dict):
+        return int(entry.get("failures", 1) or 0), str(entry.get("reason", ""))
+    if isinstance(entry, str) and entry:
+        return 1, entry
+    if isinstance(entry, int) and not isinstance(entry, bool):
+        return max(0, entry), ""
+    return 0, ""
+
+
 def make_scene_audio(
     scene: dict[str, Any],
     out_path: Path,
@@ -2806,14 +2834,15 @@ def make_scene_audio(
     max_usd: float | None,
     tempo: float = TTS_TEMPO,
     edge_allowed: bool = True,
-    voice_health: dict[str, str] | None = None,
+    voice_health: dict[str, Any] | None = None,
 ) -> tuple[float, list[str]]:
     """Voice one scene with the first working voice of the chain.
 
-    `voice_health` lives for one render: a voice that failed a whole scene gets a single
-    attempt in the next scenes until it works again, so a service that is down for minutes
-    costs one scene's retries, not every scene's (2026-12-03: edge-tts outage, 9.6-minute
-    Bamberg render against a 10-minute shell limit)."""
+    `voice_health` lives for one render and tracks each ``provider:voice``
+    separately so a failing voice never penalizes neural backups. After one failed
+    scene a voice gets a single probe attempt on the next scene until it recovers;
+    after ``EDGE_TTS_CIRCUIT_BREAKER_THRESHOLD`` consecutive failed scenes that
+    edge voice is skipped for the rest of the render (BUG-034)."""
     narration = str(scene.get("narration", "")).strip()
     hint = float(scene.get("duration_hint", 0) or 0)
     warnings: list[str] = []
@@ -2826,11 +2855,21 @@ def make_scene_audio(
     chain = _voice_chain(tts, voice, edge_allowed)
     failures: list[str] = []
     for provider, provider_voice in chain:
+        health_key = _voice_health_key(provider, provider_voice)
+        prior_failures, prior_reason = _voice_health_state(voice_health, provider, provider_voice)
+        if (
+            provider == "edge"
+            and EDGE_TTS_CIRCUIT_BREAKER_THRESHOLD > 0
+            and prior_failures >= EDGE_TTS_CIRCUIT_BREAKER_THRESHOLD
+        ):
+            detail = prior_reason or f"{provider} {provider_voice}: previously failed"
+            failures.append(f"{detail} (skipped after {prior_failures} failed scenes)")
+            continue
         try:
             if provider == "openai":
                 _tts_openai(narration, out_path, voice=provider_voice, approval=approval, max_usd=max_usd, tempo=tempo)
             elif provider == "edge":
-                attempts = 1 if voice_health is not None and provider in voice_health else EDGE_TTS_ATTEMPTS
+                attempts = 1 if prior_failures > 0 else EDGE_TTS_ATTEMPTS
                 _tts_edge(narration, out_path, voice=provider_voice, rate=rate, tempo=tempo, attempts=attempts)
             else:
                 _tts_macos(narration, out_path, voice=provider_voice, rate=rate, tempo=tempo)
@@ -2838,12 +2877,13 @@ def make_scene_audio(
         except PaidAPIApprovalRequired:
             raise
         except RenderError as exc:
-            failures.append(f"{provider} {provider_voice}: {_short_reason(exc)}")
+            failure_entry = f"{provider} {provider_voice}: {_short_reason(exc)}"
+            failures.append(failure_entry)
             if voice_health is not None:
-                voice_health[provider] = failures[-1]
+                voice_health[health_key] = {"failures": prior_failures + 1, "reason": failure_entry}
             continue
         if voice_health is not None:
-            voice_health.pop(provider, None)
+            voice_health.pop(health_key, None)
         if failures:
             requested = " ".join(chain[0])
             warnings.append(
@@ -2862,14 +2902,24 @@ VOICE_FALLBACK_RE = re.compile(
 )
 
 
+def _edge_voice_candidates(voice: str) -> list[tuple[str, str]]:
+    """Requested edge voice first, then configured neural Multilingual backups (deduplicated)."""
+    candidates = [("edge", voice)]
+    for backup in EDGE_TTS_FALLBACK_VOICES.get(voice, ()):
+        entry = ("edge", backup)
+        if entry not in candidates:
+            candidates.append(entry)
+    return candidates
+
+
 def _voice_chain(tts: str, voice: str, edge_allowed: bool) -> list[tuple[str, str]]:
     """The requested voice first, then the backups. edge is skipped when its export is not allowed."""
     if tts == "openai":
         chain = [("openai", voice)]
         if edge_allowed:
-            chain.append(("edge", EDGE_TTS_DEFAULT_VOICE))
+            chain.extend(_edge_voice_candidates(EDGE_TTS_DEFAULT_VOICE))
     elif tts == "edge":
-        chain = [("edge", voice)]
+        chain = _edge_voice_candidates(voice)
     elif tts == "macos":
         return [("macos", voice)]
     else:
@@ -3810,7 +3860,7 @@ def render_episode(
         timeline: list[dict[str, Any]] = []
         scene_videos: list[Path] = []
         cursor = 0.0
-        voice_health: dict[str, str] = {}
+        voice_health: dict[str, Any] = {}
         for scene in episode["scenes"]:
             scene_id = scene["id"]
             saved = checkpoint["scenes"].get(scene_id, {})
