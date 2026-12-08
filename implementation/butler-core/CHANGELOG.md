@@ -2,6 +2,22 @@
 
 Semantic versioning per package (DEC-040). Each entry names the migration wave and the decisions it implements.
 
+## 0.22.0 — 2026-12-08 (Retention janitor, gateway log rotation/archive, weekly health & model-cost report)
+
+- `butler-retention-janitor-and-weekly-health-and-cost` (`REQ-001`–`REQ-003`, `DEC-001`–`DEC-009`):
+  - **SQLite schema v6 (`butler_core/store.py`)**: add durable `reporting_records`, `retention_pins`, `dead_letter_closures`, `retention_runs`, and `weekly_reports` tables.
+  - **Scheduled retention janitor (`butler_core/retention.py`, `REQ-001`, `DEC-001`–`DEC-003`, `DEC-005`–`DEC-007`)**:
+    - Covers all 10 owner-approved categories (`butler_runs`, `bamberg_runs`, `dispatches`, `media`, `release_backups`, `tmp`, `config_backups`, `butler_sessions`, `cli_images`, `delivery_dead_letters`) with canonical per-rule `approved_hash` verification, explicit owner-terminal activation (`butler-core retention activate`), and inactive-by-default rollout (`scenarios.retention.enabled = false`).
+    - Preserves published videos and metadata while pruning build intermediates (`assets/`, `render/scenes/`, `render/attempts/`, expired `drafts/`) per `DEC-006`, enforces symlink containment, owner marks (`.keep`/`.butler-keep`/Finder tags/DB pins), active locks/PIDs/operations, and closed-from-closure dead-letter eligibility.
+    - Applies Butler's 2 GB size cap exclusively to `butler_runs` oldest-to-newest after age-based cleanup, durably saves compact reporting records before deleting Butler runs, Bamberg runs, or dispatch folders (deferring deletion on write failure), and provides on-demand dry runs and deletion reports.
+  - **Gateway log rotation & >=7d detailed log archive (`butler_core/gateway_logs.py`, `REQ-002`)**:
+    - Copy-truncate rotation for `~/Library/Logs/openclaw/gateway.log` under sustained writes with bounded generations (`0o600`), plus incremental archiving of `/tmp/openclaw/openclaw-*.log` and `~/.openclaw/logs/openclaw-*.log` into a local `0o700`/`0o600` archive retained for >=7 days (default 14 days).
+  - **Weekly health & model-cost report + Display adapter (`butler_core/weekly_report.py`, `butler_core/adapters/display.py`, `REQ-003`, `DEC-003`, `DEC-004`, `DEC-008`, `DEC-009`)**:
+    - Scheduled Sunday 10:00 `America/Chicago` (plus on-demand CLI/RPC) delivering the identical 7-day period to both the Butler Display (`ambient.sock` with `replaces` retry) and owner Telegram (`kind="report"`).
+    - Reports disk usage/free space, gateway restarts & causes (`unknown` when unrecorded), failed/empty cron runs, deduplicated dispatch & run outcomes (invariant across cleanup via `reporting_records`), live pending approvals and uncertain operations, long-running process memory, Claude public-rate spend estimates, and Butler-owned Codex observed usage with coverage gaps, zero-vs-missing distinction, and `cost: unavailable` (`DEC-004`).
+  - **Codex dispatch usage capture & compatibility (`implementation/news-video/live-patches/lib/dispatch.py`, `butler_core/adapters/dispatcher.py`)**: parse `tokens used` from Codex `stderr.log` (and JSON fallback) into `result.json` (`total_tokens`, `usage_status`, `cost_status="unavailable"`, `estimated_cost_usd=None`), forward usage metadata into `DispatchAdapter`, and restore literal `~` paths in `ALLOWED_PROJECT_ROOTS` so `WorkTasks.projects()` parses cleanly.
+  - **Deploy & CLI (`config.py`, `service.py`, `server.py`, `cli.py`, `deploy.py`)**: add `retention`, `gateway-logs`, and `weekly-report` CLI/RPC commands and `wave_retention_and_reports` while preserving owner-activated `backburner`/`retention` overrides across deployments. Tests: `tests/test_retention.py`, `tests/test_gateway_logs.py`, `tests/test_weekly_report.py`, `tests/test_retention_and_reports_integration.py`, `implementation/news-video/tests/test_codex_usage.py`.
+
 ## 0.21.0 — 2026-12-08 (OpenClaw v2026.12.4 gateway upgrade, Node 24 runtime, SQLite cron, bridge 0.1.1)
 
 - `openclaw-gateway-upgrade-with-a-patch-inventory` (`REQ-001`–`REQ-003`, `DEC-001`–`DEC-003`):
