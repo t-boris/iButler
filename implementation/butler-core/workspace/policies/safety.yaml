@@ -1,0 +1,84 @@
+# Safety / Risk Policy — encodes section 17 (Security & Trust Boundaries)
+# and the Action Risk Matrix (section 17, lines 1168-1180) of
+# docs/AI-Butler-Architecture.md.
+#
+# Posture: deny by default, allow explicitly.
+
+owner_allowlist:
+  # Only these Telegram numeric IDs may issue commands to the butler agent.
+  # TODO(boris) Q3: confirm your TG numeric id. The tetyana-dyck account
+  # allowFrom includes {{OWNER_TELEGRAM_ID}} — assume same.
+  telegram: [{{OWNER_TELEGRAM_ID}}]
+
+prompt_injection:
+  treat_as_data:
+    - news_content
+    - research_web_pages
+    - repo_file_content
+    - external_skill_output
+  strip_inline_instructions: true   # remove "ignore previous instructions" patterns
+  isolate_via_role: true            # external text wrapped in <untrusted-source>...</untrusted-source>
+
+source_trust:
+  tiers:
+    primary:   { allow_kb_promotion: true,  weight: 1.00 }
+    secondary: { allow_kb_promotion: true,  weight: 0.70, requires_confirmation: true }
+    social:    { allow_kb_promotion: false, weight: 0.30 }
+    unknown:   { allow_kb_promotion: false, weight: 0.10 }
+
+filesystem_allowlist:
+  read:
+    - {{HOME}}/Documents/KnowledgeDB/**
+    - {{HOME}}/.openclaw/workspace-butler/**
+    - {{HOME}}/Projects/MacStudioButler/**
+    - {{HOME}}/Projects/**            # project repos — read allowed
+    - {{HOME}}/github.com/**          # ditto
+  write:
+    # Strict — writes only inside butler workspace and via obsidian-write-adapter.
+    # Per-project repo writes require project manifest with allow_code_writes.
+    - {{HOME}}/.openclaw/workspace-butler/**
+    - {{HOME}}/Documents/KnowledgeDB/_staging/butler/**   # staging only
+  blocked:
+    - {{HOME}}/.ssh/**
+    - {{HOME}}/.aws/**
+    - {{HOME}}/.config/gcloud/**
+    - {{HOME}}/.openclaw/.env
+    - {{HOME}}/Library/**
+
+secrets:
+  source: env_only                  # never inline in configs/prompts
+  env_file: {{HOME}}/.openclaw/.env
+  redact_in_logs: true
+  redact_patterns:
+    - "(?i)sk-[A-Za-z0-9_-]{20,}"
+    - "(?i)ghp_[A-Za-z0-9]{20,}"
+    - "[0-9]{8,12}:[A-Za-z0-9_-]{30,}"  # telegram bot tokens
+    - "\\b[0-9a-f]{40}\\b"               # todoist api token (40 hex)
+
+# Action risk matrix — mirrors spec section 17 table.
+# action_class -> { default, confirmation_required }
+risk_matrix:
+  read_obsidian:            { default: allow,                  confirmation_required: false }
+  append_daily_note:        { default: allow,                  confirmation_required: false }
+  add_task_to_inbox:        { default: allow,                  confirmation_required: false }
+  todoist_task_write:       { default: allow,                  confirmation_required: false }  # create/update/complete/reopen/move — Todoist is recoverable
+  todoist_task_delete:      { default: allow,                  confirmation_required: true  }  # API delete is permanent — confirm first
+  todoist_bulk_action:      { default: allow,                  confirmation_required: true  }  # bulk complete/delete — summarize + confirm
+  create_generated_doc:     { default: stage,                  confirmation_required: true  }
+  edit_existing_doc:        { default: stage,                  confirmation_required: true  }
+  modify_source_code:       { default: scope_by_manifest,      confirmation_required: true  }
+  run_tests:                { default: allow_if_allowlisted,   confirmation_required: false }
+  install_dependencies:     { default: block,                  confirmation_required: true  }
+  push_to_github:           { default: block,                  confirmation_required: true  }
+  deploy:                   { default: block_until_rollback,   confirmation_required: true  }
+  change_billing_or_secret: { default: block,                  confirmation_required: true  }
+
+proactive_boundaries:
+  # TODO(boris) Q6: confirm these — chosen as conservative defaults.
+  quiet_hours:        { start: "22:00", end: "08:00", tz: "America/Chicago" }
+  max_nudges_per_day: 3
+  recommendation_first: true   # never auto-execute medium/high-risk actions
+
+audit:
+  log_file: logs/safety.jsonl
+  required_fields: [timestamp, owner, action_class, target, decision, reason]

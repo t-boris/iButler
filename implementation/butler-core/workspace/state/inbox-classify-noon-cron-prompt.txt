@@ -1,0 +1,6 @@
+[Inbox CLASSIFIER — 12:00 CT] Разбери входящие и обнови vault.
+1. ./bin/butler-inbox status. Если pending=0 — заверши коротким ответом "inbox пуст" (НЕ запускай воркер).
+2. Иначе запусти классификатор АСИНХРОННО (НЕ жди):
+   BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start classify --project {{HOME}}/.openclaw/workspace-butler --prompt "$(cat {{HOME}}/.openclaw/workspace-butler/state/inbox/classifier-worker-prompt.txt)"
+   НЕ вызывай wait. Пришли одну строку "📥 Запустил классификатор (N сообщений)" и заверши тёрн.
+По завершении воркера wake (kind=classify) → прочитаешь его вывод и пришлёшь сводку: "📥 Обработано N: +X People · +Y Tasks · +Z Daily · …".

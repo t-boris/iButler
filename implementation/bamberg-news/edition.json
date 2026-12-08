@@ -1,0 +1,30 @@
+{
+  "schema_version": "news-video-edition/v1",
+  "edition_id": "bamberg-news",
+  "persona": "bamberg-news",
+  "default_profile": "bamberg-daily",
+  "branding": {
+    "badge": "BAMBERG NEWS"
+  },
+  "notify_label": "Bamberg News",
+  "timezone": "Europe/Berlin",
+  "paths": {
+    "runs_root": "runs/news-video",
+    "motion_cache_dir": "assets/motion-cache"
+  },
+  "tts": {
+    "default_provider": "edge",
+    "default_voice": "ru-RU-DmitryNeural",
+    "allowed_providers": ["edge", "macos", "none"],
+    "tempo": 1.0,
+    "rate": 175
+  },
+  "output_routing": {
+    "channel": "youtube",
+    "telegram_delivery": false,
+    "youtube_privacy": "public",
+    "youtube_credentials_rel": "credentials/youtube",
+    "youtube_destination_rel": "state/youtube-destination.json",
+    "youtube_tags": ["Bamberg News", "news"]
+  }
+}

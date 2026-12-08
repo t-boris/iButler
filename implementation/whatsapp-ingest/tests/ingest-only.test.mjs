@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { mkdtemp, mkdir, copyFile, readFile, rm } from "node:fs/promises";
-import { tmpdir, homedir } from "node:os";
+import { mkdtemp, mkdir, copyFile, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { createInboxFeeder, guardIngestOnlySocket, toInboxRecord } from "../lib/ingest-only.mjs";
 
-const INSTALLED_INBOX = join(homedir(), ".openclaw/workspace-butler/lib/inbox.py");
-const INSTALLED_DIST = process.env.BUTLER_TEST_WHATSAPP_DIST || join(homedir(), ".openclaw/extensions/whatsapp/dist");
-const TEST_PYTHON = process.env.BUTLER_TEST_PYTHON || (existsSync("/opt/miniconda3/bin/python3") ? "/opt/miniconda3/bin/python3" : "python3");
+const TRACKED_INBOX = fileURLToPath(new URL("../../butler-core/workspace/lib/inbox.py", import.meta.url));
+const INSTALLER = fileURLToPath(new URL("../install.py", import.meta.url));
+const TEST_PYTHON = process.env.BUTLER_TEST_PYTHON || "python3";
 
 const message = (extra = {}) => ({ accessControlPassed: true, from: "+15550000001",
   id: "fixture-id", body: "Входящее сообщение", timestamp: Date.now(), chatType: "direct", ...extra });
@@ -141,12 +143,12 @@ test("socket blocks text, media, reactions, online, typing, and read receipts", 
   assert.deepEqual(calls, [["presence", "unavailable", undefined]]);
 });
 
-test("real inbox persists, deduplicates bursts, preserves literal shell syntax and local timestamps",
-  { skip: !existsSync(INSTALLED_INBOX) && "private inbox library is not installed" }, async () => {
+test("real inbox persists, deduplicates bursts, preserves literal shell syntax and local timestamps", async () => {
+  assert.ok(existsSync(TRACKED_INBOX), `tracked inbox library missing: ${TRACKED_INBOX}`);
   const workspace = await mkdtemp(join(tmpdir(), "wa-inbox-test-"));
   try {
     await mkdir(join(workspace, "lib"));
-    await copyFile(INSTALLED_INBOX, join(workspace, "lib/inbox.py"));
+    await copyFile(TRACKED_INBOX, join(workspace, "lib/inbox.py"));
     const feed = createInboxFeeder({ workspace, python: TEST_PYTHON });
     const text = 'Привет "Борис"\n$(touch SHOULD_NOT_EXIST) `echo unsafe` & <tag>';
     const input = message({ body: text });
@@ -175,41 +177,67 @@ test("worker failures and timeouts reject locally without exposing message conte
   } finally { await rm(workspace, { recursive: true, force: true }); }
 });
 
-test("installed inbound handler returns before route, reactions, typing, commands, or model dispatch",
-  { skip: !existsSync(INSTALLED_DIST) && "private WhatsApp extension is not installed" }, async () => {
-  const dist = INSTALLED_DIST;
-  const { readdir } = await import("node:fs/promises");
-  const candidates = [];
-  const setupDir = join(dist, ".setup");
-  if (existsSync(setupDir)) {
-    for (const file of (await readdir(setupDir)).filter((f) => /^monitor-.*\.mjs$/.test(f))) {
-      candidates.push({ filePath: join(setupDir, file), isMjs: true });
-    }
-  }
-  for (const file of (await readdir(dist)).filter((f) => /^monitor-.*\.js$/.test(f))) {
-    candidates.push({ filePath: join(dist, file), isMjs: false });
-  }
-  let handler;
-  let usesNormalized = false;
-  for (const { filePath, isMjs } of candidates) {
-    const text = await readFile(filePath, "utf8");
-    if (!text.includes("function createWebOnMessageHandler(params)")) continue;
+test("patched inbound handler returns before route, reactions, typing, commands, or model dispatch", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wa-handler-test-"));
+  try {
+    const dist = join(root, "dist");
+    const setupDir = join(dist, ".setup");
+    const fakeHome = join(root, "home");
+    await mkdir(setupDir, { recursive: true });
+    await mkdir(fakeHome, { recursive: true });
+    const monitorPath = join(setupDir, "monitor-fixture.mjs");
+    const socketPath = join(setupDir, "socket-close-fixture.mjs");
+    await writeFile(
+      monitorPath,
+      [
+        "function connect(options) {",
+        '\tconst presence = options.selfChatMode ? "unavailable" : "available";',
+        "\treturn presence;",
+        "}",
+        "function createWebOnMessageHandler(params) {",
+        "\treturn async (normalizedMsg) => {",
+        '\t\tconst canRunDirectEarlyAudioPreflight = normalizedMsg.admission.ingress.decision === "allow";',
+        "\t\tconst cfg = params.loadConfig?.() ?? params.cfg;",
+        "\t\treturn resolvePeerId(cfg, canRunDirectEarlyAudioPreflight, normalizedMsg);",
+        "\t};",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await writeFile(
+      socketPath,
+      [
+        "async function createWaSocket() {",
+        "\tconst sock = make({",
+        "\t\tmarkOnlineOnConnect: false,",
+        "\t});",
+        '\tsock.ev.on("creds.update", () => {});',
+        "\treturn sock;",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const env = { ...process.env, HOME: fakeHome, BUTLER_NODE_BIN: process.execPath };
+    execFileSync(TEST_PYTHON, [INSTALLER, "--dist", dist], { env, stdio: "pipe" });
+    execFileSync(TEST_PYTHON, [INSTALLER, "--dist", dist, "--check"], { env, stdio: "pipe" });
+
+    const text = await readFile(monitorPath, "utf8");
     const after = text.split("function createWebOnMessageHandler(params)")[1];
+    assert.ok(after, "patched monitor contains createWebOnMessageHandler");
     const endIdx = after.indexOf("\n}\n");
-    handler = endIdx !== -1 ? after.slice(0, endIdx + 2) : after.split("//#endregion")[0];
-    usesNormalized = isMjs;
-    break;
+    const handler = endIdx !== -1 ? after.slice(0, endIdx + 2) : after.split("//#endregion")[0];
+    const sample = (body = "Входящее сообщение") => normalizedMessage({ payload: { body } });
+    let writes = 0;
+    const context = vm.createContext({ bufferWhatsAppInboxMessage: async () => { writes++; } });
+    const onMessage = vm.runInContext("(function createWebOnMessageHandler(params)" + handler + ")({})", context);
+    await onMessage(sample("/status"));
+    assert.equal(writes, 1); // Any 2026.12.4 loadConfig/resolvePeerId/route reference would throw in this context.
+    const failed = vm.createContext({ bufferWhatsAppInboxMessage: async () => { throw new Error("storage failure"); } });
+    const failingHandler = vm.runInContext("(function createWebOnMessageHandler(params)" + handler + ")({})", failed);
+    await assert.rejects(failingHandler(sample()), /storage failure/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
-  assert.ok(handler, "installed monitor exists");
-  const sample = (body = "Входящее сообщение") => (
-    usesNormalized ? normalizedMessage({ payload: { body } }) : message({ body })
-  );
-  let writes = 0;
-  const context = vm.createContext({ bufferWhatsAppInboxMessage: async () => { writes++; } });
-  const onMessage = vm.runInContext("(function createWebOnMessageHandler(params)" + handler + ")({})", context);
-  await onMessage(sample("/status"));
-  assert.equal(writes, 1); // Any legacy route or 2026.12.4 resolvePeerId/route reference would throw in this context.
-  const failed = vm.createContext({ bufferWhatsAppInboxMessage: async () => { throw new Error("storage failure"); } });
-  const failingHandler = vm.runInContext("(function createWebOnMessageHandler(params)" + handler + ")({})", failed);
-  await assert.rejects(failingHandler(sample()), /storage failure/);
 });

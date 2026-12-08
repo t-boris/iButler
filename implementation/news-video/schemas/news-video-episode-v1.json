@@ -23,7 +23,7 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9._-]{0,95}$"
     },
-    "profile": { "enum": ["daily", "deep-research", "lecture"] },
+    "profile": { "enum": ["daily", "butler-daily", "bamberg-daily", "deep-research", "lecture"] },
     "title": { "type": "string", "minLength": 1 },
     "subtitle": { "type": "string" },
     "language": { "type": "string", "minLength": 2 },
@@ -120,7 +120,7 @@
                 "type": "object",
                 "required": ["type"],
                 "properties": {
-                  "type": { "enum": ["bars", "line", "donut", "timeline", "flow", "compare"] },
+                  "type": { "enum": ["bars", "line", "donut", "timeline", "flow", "compare", "market", "weather"] },
                   "unit": { "type": "string", "maxLength": 8 },
                   "items": {
                     "type": "array",
@@ -131,7 +131,7 @@
                       "required": ["label", "value"],
                       "properties": {
                         "label": { "type": "string", "minLength": 1, "maxLength": 40 },
-                        "value": { "type": "number" },
+                        "value": { "type": ["number", "string"] },
                         "display": { "type": "string", "maxLength": 14 }
                       }
                     }

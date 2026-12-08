@@ -656,5 +656,343 @@ class LandscapeFormatTests(unittest.TestCase):
             news_video.validate_episode(episode, strict=True)
 
 
+class SceneAudioTimelineTests(unittest.TestCase):
+    """BUG-014: narration shorter than its scene plus a stream-copy concat stretched one audio packet per scene;
+    Apple's player then dropped sound from the third minute and went silent by the sixth (measured 2026-11-02)."""
+
+    def _clip_inputs(self, root: Path, audio_seconds: float) -> tuple[Path, Path]:
+        card, audio = root / "card.png", root / "voice.wav"
+        subprocess.run(
+            [news_video.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=160x90", "-frames:v", "1", str(card)],
+            check=True,
+        )
+        subprocess.run(
+            [news_video.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", f"{audio_seconds:.3f}", str(audio)],
+            check=True,
+        )
+        return card, audio
+
+    def _durations(self, path: Path) -> dict[str, float]:
+        out = subprocess.run(
+            [news_video.FFPROBE, "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        return {
+            kind: float(value)
+            for kind, value in (line.strip().strip(",").split(",")[:2] for line in out.splitlines() if "," in line)
+        }
+
+    def _audio_packets(self, path: Path) -> list[float]:
+        out = subprocess.run(
+            [news_video.FFPROBE, "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=duration_time", "-of", "csv=p=0", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        return [float(line.strip().strip(",")) for line in out.splitlines() if line.strip().strip(",")]
+
+    def _old_style_scene(self, card: Path, audio: Path, out: Path) -> None:
+        """The pre-fix encoder: narration is not padded, so the audio stops 0.4 s before the video."""
+        subprocess.run(
+            [
+                news_video.FFMPEG, "-v", "error", "-y", "-loop", "1", "-framerate", "10", "-i", str(card),
+                "-i", str(audio), "-t", "3.0", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", str(out),
+            ],
+            check=True,
+        )
+
+    def test_a_scene_pads_short_narration_to_its_own_length(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            card, audio = self._clip_inputs(root, audio_seconds=2.6)
+            scene = root / "scene.mp4"
+            news_video._render_static_scene(card, audio, scene, duration=3.0, width=160, height=90, fps=10)
+            streams = self._durations(scene)
+            self.assertAlmostEqual(
+                streams["audio"], streams["video"], delta=0.05, msg=f"audio must be as long as the video: {streams}"
+            )
+
+    def test_concat_re_anchors_audio_so_scenes_whose_audio_ends_early_still_tile_the_timeline(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            card, audio = self._clip_inputs(root, audio_seconds=2.6)
+            scenes = []
+            for index in range(3):
+                scene = root / f"scene{index}.mp4"
+                self._old_style_scene(card, audio, scene)
+                scenes.append(scene)
+            final = root / "final.mp4"
+            news_video._concat_scenes(scenes, final)
+            packets = self._audio_packets(final)
+            self.assertLessEqual(max(packets), news_video.AUDIO_PACKET_SECONDS * 1.5)
+            # 3 x 2.6 s of narration is 366 packets; the two 0.4 s gaps between scenes must be filled with real
+            # silence packets (a copy concat leaves 366 packets, two of them stretched by 0.4 s).
+            self.assertGreaterEqual(len(packets), 400, f"{len(packets)} packets: the gaps were not filled")
+            streams = self._durations(final)
+            self.assertAlmostEqual(streams["video"], 9.0, delta=0.05)
+            self.assertGreaterEqual(streams["audio"], 8.55, msg=str(streams))  # ends with the last narration
+
+    def test_timeline_check_refuses_a_stretched_packet_and_reads_rows_with_trailing_commas(self) -> None:
+        regular = subprocess.CompletedProcess([], 0, stdout="0.000000,0.021333,\n0.021333,0.021333,\n", stderr="")
+        stretched = subprocess.CompletedProcess([], 0, stdout="0.000000,0.021333,\n2.666667,0.333333,\n", stderr="")
+        with mock.patch.object(news_video, "_run", return_value=regular):
+            news_video._check_audio_timeline(Path("/synthetic.mp4"))
+        with mock.patch.object(news_video, "_run", return_value=stretched):
+            with self.assertRaisesRegex(news_video.RenderError, "2.67s lasts 0.333s"):
+                news_video._check_audio_timeline(Path("/synthetic.mp4"))
+
+
+class EditionSettingsTests(unittest.TestCase):
+    """REQ-001 / I-2: One tracked news_video.py driving both Butler and Bamberg via edition.json."""
+
+    NEWS_VIDEO_ROOT = Path(__file__).resolve().parents[1]
+    BUTLER_EDITION = NEWS_VIDEO_ROOT / "edition.json"
+    BAMBERG_EDITION = NEWS_VIDEO_ROOT.parent / "bamberg-news" / "edition.json"
+    SCHEMA_PATH = NEWS_VIDEO_ROOT / "schemas" / "news-video-episode-v1.json"
+
+    def test_unified_schema_covers_all_profiles_diagrams_and_item_value_types(self) -> None:
+        schema = json.loads(self.SCHEMA_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(
+            ["daily", "butler-daily", "bamberg-daily", "deep-research", "lecture"],
+            schema["properties"]["profile"]["enum"],
+        )
+        diagram_props = schema["properties"]["scenes"]["items"]["properties"]["visual"]["properties"]["diagram"]["properties"]
+        self.assertEqual(
+            ["bars", "line", "donut", "timeline", "flow", "compare", "market", "weather"],
+            diagram_props["type"]["enum"],
+        )
+        self.assertEqual(
+            ["number", "string"],
+            diagram_props["items"]["items"]["properties"]["value"]["type"],
+        )
+
+    def test_load_edition_settings_for_butler_and_bamberg_and_resolution_order(self) -> None:
+        butler = news_video.load_edition_settings(self.BUTLER_EDITION)
+        bamberg = news_video.load_edition_settings(self.BAMBERG_EDITION)
+
+        self.assertEqual("news-video-edition/v1", butler["schema_version"])
+        self.assertEqual("butler", butler["edition_id"])
+        self.assertEqual("butler", butler["persona"])
+        self.assertEqual("butler-daily", butler["default_profile"])
+        self.assertEqual("AI BUTLER", butler["branding"]["badge"])
+        self.assertEqual("Butler News", butler["notify_label"])
+        self.assertEqual("America/Chicago", butler["timezone"])
+        self.assertEqual("openai", butler["tts"]["default_provider"])
+        self.assertEqual("cedar", butler["tts"]["default_voice"])
+        self.assertEqual(1.3, butler["tts"]["tempo"])
+        self.assertTrue(butler["output_routing"]["telegram_delivery"])
+
+        self.assertEqual("news-video-edition/v1", bamberg["schema_version"])
+        self.assertEqual("bamberg-news", bamberg["edition_id"])
+        self.assertEqual("bamberg-news", bamberg["persona"])
+        self.assertEqual("bamberg-daily", bamberg["default_profile"])
+        self.assertEqual("BAMBERG NEWS", bamberg["branding"]["badge"])
+        self.assertEqual("Bamberg News", bamberg["notify_label"])
+        self.assertEqual("Europe/Berlin", bamberg["timezone"])
+        self.assertEqual("edge", bamberg["tts"]["default_provider"])
+        self.assertEqual("ru-RU-DmitryNeural", bamberg["tts"]["default_voice"])
+        self.assertEqual(["edge", "macos", "none"], bamberg["tts"]["allowed_providers"])
+        self.assertEqual(1.0, bamberg["tts"]["tempo"])
+        self.assertEqual(175, bamberg["tts"]["rate"])
+        self.assertFalse(bamberg["output_routing"]["telegram_delivery"])
+        self.assertEqual("public", bamberg["output_routing"]["youtube_privacy"])
+
+        # Resolution order: env var and workspace override default sibling.
+        with mock.patch.dict(os.environ, {"BUTLER_NEWS_VIDEO_EDITION": str(self.BAMBERG_EDITION)}):
+            from_env = news_video.load_edition_settings()
+        self.assertEqual("bamberg-news", from_env["edition_id"])
+
+        with tempfile.TemporaryDirectory() as temp:
+            ws = Path(temp)
+            (ws / "edition.json").write_text(self.BAMBERG_EDITION.read_text(encoding="utf-8"), encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("BUTLER_NEWS_VIDEO_EDITION", None)
+                from_ws = news_video.load_edition_settings(workspace=ws)
+            self.assertEqual("bamberg-news", from_ws["edition_id"])
+
+        # Missing required fields fail closed.
+        with self.assertRaisesRegex(news_video.ValidationError, "missing required field"):
+            news_video.load_edition_settings({"edition_id": "broken"})
+        with self.assertRaisesRegex(news_video.ValidationError, "allowed_providers"):
+            news_video.load_edition_settings({
+                "edition_id": "bad-tts",
+                "persona": "bad-tts",
+                "tts": {"default_provider": "openai", "allowed_providers": ["edge", "macos"]},
+                "output_routing": {"telegram_delivery": False},
+            })
+
+    def test_authorize_narration_export_uses_edition_persona_and_preserves_legacy_signature(self) -> None:
+        recorded: list[dict[str, object]] = []
+
+        class FakeClient:
+            def execute(self, kind, persona, target, params, key, principal=None, timeout=60):
+                recorded.append({
+                    "kind": kind,
+                    "persona": persona,
+                    "target": target,
+                    "params": params,
+                    "key": key,
+                    "principal": principal,
+                })
+                return {"id": "op-1", "state": "succeeded"}
+
+        fake_core = mock.Mock()
+        fake_core.switched.side_effect = lambda name: name == "exports"
+        fake_core.Client.side_effect = FakeClient
+
+        episode = {
+            "episode_id": "daily-2026-12-08-morning",
+            "profile": "daily",
+            "scenes": [{"id": "s1", "narration": "Доброе утро."}],
+        }
+        bamberg = news_video.load_edition_settings(self.BAMBERG_EDITION)
+        butler = news_video.load_edition_settings(self.BUTLER_EDITION)
+
+        with mock.patch.object(news_video, "_core_client", return_value=fake_core):
+            # Explicit Bamberg edition works regardless of __file__ path.
+            res_bamberg = news_video.authorize_narration_export(
+                "edge", "ru-RU-DmitryNeural", episode, edition_settings=bamberg
+            )
+            self.assertEqual(("edge", "ru-RU-DmitryNeural", True, []), res_bamberg)
+
+            # Explicit Butler edition authorizes OpenAI under persona=butler.
+            res_butler = news_video.authorize_narration_export(
+                "openai", "cedar", episode, edition_settings=butler
+            )
+            self.assertEqual(("openai", "cedar", False, []), res_butler)
+
+            # Exact 3-positional-arg backward compatibility (butler-core/tests/test_narration_export.py).
+            res_legacy = news_video.authorize_narration_export("openai", "cedar", episode)
+            self.assertEqual(("openai", "cedar", False, []), res_legacy)
+
+            # Bamberg episode profile resolves persona=bamberg-news even when edition_settings is omitted.
+            bamberg_ep = {**episode, "episode_id": "bamberg-ep-1", "editorial_profile": "bamberg-news/v1"}
+            res_inferred = news_video.authorize_narration_export("edge", "ru-RU-DmitryNeural", bamberg_ep)
+            self.assertEqual(("edge", "ru-RU-DmitryNeural", True, []), res_inferred)
+
+        self.assertEqual("export.narration.edge", recorded[0]["kind"])
+        self.assertEqual(("bamberg-news", "agent:bamberg-news"), (recorded[0]["persona"], recorded[0]["principal"]))
+        self.assertEqual("export.narration.openai", recorded[1]["kind"])
+        self.assertEqual(("butler", "agent:butler"), (recorded[1]["persona"], recorded[1]["principal"]))
+        self.assertEqual(("butler", "agent:butler"), (recorded[2]["persona"], recorded[2]["principal"]))
+        self.assertEqual(("bamberg-news", "agent:bamberg-news"), (recorded[3]["persona"], recorded[3]["principal"]))
+
+    def test_branding_tempo_tts_gate_notify_label_and_paths_follow_edition(self) -> None:
+        butler = news_video.load_edition_settings(self.BUTLER_EDITION)
+        bamberg = news_video.load_edition_settings(self.BAMBERG_EDITION)
+        episode = news_video.make_demo_episode("daily", compact=True)
+        episode.pop("branding", None)
+
+        # Branding badge falls back to edition badge, while explicit episode branding wins.
+        self.assertEqual("AI BUTLER", news_video._edition_badge(episode, edition_settings=butler))
+        self.assertEqual("BAMBERG NEWS", news_video._edition_badge(episode, edition_settings=bamberg))
+        branded = {**episode, "branding": {"badge": "CUSTOM"}}
+        self.assertEqual("CUSTOM", news_video._edition_badge(branded, edition_settings=bamberg))
+
+        # Tempo follows edition settings when episode.audio.tempo is absent.
+        self.assertEqual(1.3, news_video.episode_tempo(episode, edition_settings=butler))
+        self.assertEqual(1.0, news_video.episode_tempo(episode, edition_settings=bamberg))
+
+        # resolve_run_dir honors workspace + edition.paths.runs_root.
+        with tempfile.TemporaryDirectory() as temp:
+            ws = Path(temp).resolve()
+            resolved = news_video.resolve_run_dir(episode, edition_settings=bamberg, workspace=ws)
+            self.assertEqual(ws / "runs" / "news-video" / episode["episode_id"], resolved)
+
+            # Card renders cleanly with edition badge fallback.
+            card_path = ws / "card.png"
+            news_video.create_scene_card(
+                episode, episode["scenes"][0], episode_dir=ws, out_path=card_path, edition_settings=bamberg
+            )
+            self.assertGreater(card_path.stat().st_size, 5000)
+
+            # Allowed providers gate refuses OpenAI under Bamberg edition.
+            episode_path = ws / "episode.json"
+            episode_path.write_text(json.dumps(episode, ensure_ascii=False), encoding="utf-8")
+            with self.assertRaisesRegex(news_video.RenderError, "not allowed for edition 'bamberg-news'"):
+                news_video.render_episode(
+                    episode_path,
+                    output_dir=ws / "run",
+                    tts="openai",
+                    paid_api_approval="user:test",
+                    max_usd=1.0,
+                    edition_settings=bamberg,
+                )
+
+            # Notify label follows edition_settings (Bamberg News vs Butler News).
+            calls_log = ws / "notify.log"
+            notifier = ws / "notify"
+            notifier.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls_log}"\n', encoding="utf-8")
+            notifier.chmod(0o755)
+            warning = news_video._voice_fallback_warning("s1", "edge ru-RU-DmitryNeural", "edge en-US-AndrewMultilingualNeural", "1006")
+            meta = {"episode_id": "ep-daily", "profile": "daily", "scene_count": 3, "warnings": [warning], "voice_fallbacks": news_video.voice_fallbacks([warning])}
+            with mock.patch.object(news_video, "OWNER_NOTIFY", notifier):
+                run_b = ws / "run-bamberg"
+                run_u = ws / "run-butler"
+                (run_b / "render").mkdir(parents=True)
+                (run_u / "render").mkdir(parents=True)
+                self.assertEqual("sent", news_video.notify_voice_degradation(run_b, meta, edition_settings=bamberg))
+                self.assertEqual("sent", news_video.notify_voice_degradation(run_u, meta, edition_settings=butler))
+            lines = calls_log.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(lines[0].startswith("[Bamberg News] ep-daily: ⚠️"), lines[0])
+            self.assertTrue(lines[1].startswith("[Butler News] ep-daily: ⚠️"), lines[1])
+
+    def test_output_routing_blocks_telegram_publish_for_bamberg_and_allows_butler(self) -> None:
+        butler = news_video.load_edition_settings(self.BUTLER_EDITION)
+        bamberg = news_video.load_edition_settings(self.BAMBERG_EDITION)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            episode = news_video.make_demo_episode("daily", compact=True)
+            episode["scenes"] = episode["scenes"][:2]
+            episode_path = root / "episode.json"
+            episode_path.write_text(json.dumps(episode, ensure_ascii=False), encoding="utf-8")
+            with mock.patch.object(news_video, "RUNS_ROOT", root / "runs"), \
+                 mock.patch.object(news_video, "MOTION_CACHE_DIR", root / "motion"):
+                run_dir = news_video.RUNS_ROOT / episode["episode_id"]
+                news_video.render_episode(episode_path, output_dir=run_dir, tts="none", edition_settings=butler)
+
+                with self.assertRaisesRegex(news_video.RenderError, "Telegram delivery is disabled for this edition"):
+                    news_video.publish_run(
+                        run_dir,
+                        approval="user:test",
+                        target="900001",
+                        dry_run=True,
+                        edition_settings=bamberg,
+                    )
+
+                preview = news_video.publish_run(
+                    run_dir,
+                    approval="user:test",
+                    target="900001",
+                    dry_run=True,
+                    edition_settings=butler,
+                )
+                self.assertEqual("dry-run-no-delivery", preview["status"])
+
+    def test_news_video_module_remains_standalone_without_sibling_imports(self) -> None:
+        """butler-core/tests/test_narration_export.py copies news_video.py standalone into a temp dir."""
+        import sys
+
+        with tempfile.TemporaryDirectory() as temp:
+            ws = Path(temp)
+            (ws / "lib").mkdir()
+            (ws / "lib" / "__init__.py").write_text("", encoding="utf-8")
+            src = self.NEWS_VIDEO_ROOT / "lib" / "news_video.py"
+            (ws / "lib" / "news_video.py").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+            code = (
+                "import json; from lib import news_video; "
+                "cfg = news_video.load_edition_settings(); "
+                "print(json.dumps({'edition_id': cfg['edition_id'], 'persona': news_video._narration_persona()}))"
+            )
+            env = {"PYTHONPATH": str(ws), "HOME": str(Path.home()), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=ws, check=False)
+            self.assertEqual(0, done.returncode, done.stderr)
+            self.assertEqual({"edition_id": "butler", "persona": "butler"}, json.loads(done.stdout))
+
+
 if __name__ == "__main__":
     unittest.main()

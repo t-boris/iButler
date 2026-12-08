@@ -1,0 +1,24 @@
+#!/bin/zsh
+# butler-recall — search across vault, sessions, tasks for a query.
+# Hybrid: keyword (ripgrep) + semantic (local embeddings, cross-language
+# RU-EN). Falls back to keyword-only silently when ollama/index is down.
+# Usage:
+#   butler-recall "auth"
+#   butler-recall "что я решил про deploy"
+#   butler-recall "perplexity" --k 10
+#   butler-recall "tanya" --scope vault,sessions
+#   butler-recall "деплой ботов" --scope semantic   # embeddings only
+#   butler-recall "deploy" --no-semantic            # keyword only
+#
+# Scopes: vault | sessions | tasks | semantic  (default: first three + semantic)
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+
+if [ "$1" = "" ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+  head -13 "$0" | tail -12 | sed 's/^# \?//'
+  exit 0
+fi
+
+python3 -m lib.memory recall "$@"

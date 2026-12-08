@@ -1,0 +1,57 @@
+#!/bin/zsh
+# butler-todoist — sync the local mirror with Todoist (the master task system) and
+# run the one-time legacy-task migration. Callable as ./bin/butler-todoist.
+#
+# Usage:
+#   butler-todoist sync                 pull Todoist → cache + rebuild Tasks/*.md mirror
+#   butler-todoist pull                 alias for sync
+#   butler-todoist status               show last sync time + bucket counts (no network)
+#   butler-todoist review               open tasks grouped by urgency (from cache)
+#   butler-todoist migrate              DRY-RUN: report which legacy vault tasks would import
+#   butler-todoist migrate --apply      import legacy vault tasks into Todoist (one-time)
+#
+# Todoist is the source of truth. The vault Tasks/*.md files are a READ-ONLY mirror.
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+cd "$WORKSPACE"
+
+case "$1" in
+  sync|pull)
+    python3 -m lib.tasksync pull
+    ;;
+  status)
+    python3 -c "
+from lib import tasksync
+c = tasksync.load_cache()
+tasks = c.get('tasks', [])
+from collections import Counter
+b = Counter(t.get('bucket') for t in tasks)
+print('last sync:', c.get('last_pull') or 'never')
+print('tasks:', len(tasks), '|', dict(b))
+"
+    ;;
+  review)
+    python3 -m lib.tasksync review
+    ;;
+  migrate)
+    if [ "$2" = "--apply" ]; then
+      python3 -m lib.tasksync migrate --apply
+      echo ""
+      echo "Migration applied. Now run: ./bin/butler-todoist sync   (rebuilds the mirror)"
+    else
+      python3 -m lib.tasksync migrate
+      echo ""
+      echo "DRY-RUN only. Report: state/todoist-migration-report.md"
+      echo "To import for real:  ./bin/butler-todoist migrate --apply"
+    fi
+    ;;
+  ""|-h|--help)
+    head -13 "$0" | tail -12 | sed 's/^# \?//'
+    ;;
+  *)
+    echo "unknown subcommand: $1 (use sync|status|review|migrate)" >&2
+    exit 2
+    ;;
+esac

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import logfiles
+from ._build_info import build_commit
 from .display import CardRefused
 from .analysis import export_observations, analysis_inference_status
 from .delivery import Delivery, DisplayTransport, Telegram, ZONE, advice_candidate, quiet
@@ -1138,7 +1139,7 @@ class Service:
                 or state in {"listening", "synthesizing", "speaking"}
                 or state == "thinking" and phase in {"transcription","address","awaiting-continuation"}
                 or local_inference)
-            return {**gate, "version": __version__, "analysis_busy": analysis_busy, "recording_allowed":archive["enabled"] or gate["recording_allowed"],
+            return {**gate, "version": __version__, "commit": build_commit(), "analysis_busy": analysis_busy, "recording_allowed":archive["enabled"] or gate["recording_allowed"],
                     "reason":"passive-local-recording" if archive["enabled"] else gate["reason"],"action_reason":gate["reason"],
                     "action_permission":gate["recording_allowed"], "archive":archive,
                     "sources":archive["sources"] if archive["enabled"] else dict(self.sources), "analysis_error": self.analysis_error,

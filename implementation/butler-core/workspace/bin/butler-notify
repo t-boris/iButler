@@ -1,0 +1,162 @@
+#!/bin/zsh
+# butler-notify "msg" — post status update to butler's Telegram chat.
+# Used by dispatched workers (codex/claude subprocesses) to surface progress.
+# Env vars:
+#   BUTLER_NOTIFY_TARGET   — chat id (defaults to BUTLER_OWNER_TELEGRAM_ID / runtime.json / openclaw.json)
+#   BUTLER_NOTIFY_ACCOUNT  — telegram account (defaults to butler)
+#   BUTLER_NOTIFY_PREFIX   — prefix added to every message (e.g. "[research-1]")
+#   BUTLER_NOTIFY_MUTE=1   — swallow the message (still logged to state/notify-muted.log).
+#                            For BULK batch runs only: 33 dispatched workers × start +
+#                            milestones + done is 150+ Telegram messages, which buries
+#                            the chat instead of informing it. Whoever mutes a batch is
+#                            responsible for reporting its outcome, failures included.
+#
+# Usage:
+#   butler-notify "Started analyzing marketdata/"
+#   butler-notify "Found 12 hotspots — proceeding to design"
+#   BUTLER_NOTIFY_PREFIX="[bf-research]" butler-notify "Done — 4 files written"
+
+set -e
+
+if [ -z "$*" ]; then
+  echo "usage: butler-notify <message>" >&2
+  exit 2
+fi
+
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+ACCOUNT="${BUTLER_NOTIFY_ACCOUNT:-butler}"
+PREFIX="${BUTLER_NOTIFY_PREFIX:-}"
+
+MSG="$*"
+if [ -n "$PREFIX" ]; then
+  MSG="$PREFIX $MSG"
+fi
+
+if [ "${BUTLER_NOTIFY_MUTE:-0}" = "1" ]; then
+  STATE_DIR="${WORKSPACE_STATE:-$WORKSPACE/state}"
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MSG" \
+    >> "$STATE_DIR/notify-muted.log" 2>/dev/null || true
+  exit 0
+fi
+
+# butler-core path (W3, DEC-061/DEC-063): while the delivery scenario is switched on, the
+# notice is queued in butler-core, which owns quiet hours, dedup and the no-blind-repeat rule.
+# The core delivers to the owner of the persona ($BUTLER_NOTIFY_ACCOUNT); target overrides do
+# not apply there. Still best-effort for the caller: always exit 0, never fall back to a
+# direct send while the switch is on, log what could not be queued.
+CORE="$HOME/.openclaw/tools/butler-core/bin/butler-core"
+FAIL_LOG="$HOME/.openclaw/wrappers/locks/notify-failures.log"
+if [ -x "$CORE" ] && "$CORE" switched delivery 2>/dev/null; then
+  KEY="status:${BUTLER_CORE_OPERATION:-pid$$}:$(date -u +%Y%m%dT%H%M%S):$(print -r -- "$MSG" | shasum -a 256 | cut -c1-12)"
+  OUT=$("$CORE" notify --kind status --persona "$ACCOUNT" --key "$KEY" --text "$MSG" 2>&1)
+  rc=$?
+  case $rc in
+    0) echo "butler-notify: queued via butler-core"; exit 0 ;;
+    3) { echo "[$(date '+%H:%M:%S')] butler-core unavailable after wait: $MSG"; } >> "$FAIL_LOG" 2>/dev/null
+       echo "butler-notify: skipped (butler-core unavailable, logged)"; exit 0 ;;
+    *) { echo "[$(date '+%H:%M:%S')] butler-core refused (exit $rc): $(print -r -- "$OUT" | tail -1)"; } >> "$FAIL_LOG" 2>/dev/null
+       echo "butler-notify: skipped (butler-core refused, logged)"; exit 0 ;;
+  esac
+fi
+
+# ---- legacy path (delivery switch off) ----------------------------------------------------
+resolve_target() {
+  /usr/bin/python3 - <<'PY'
+import json, os, re
+from pathlib import Path
+
+def parse_id(val):
+    if isinstance(val, bool) or val is None:
+        return ""
+    text = str(val).strip()
+    if text.startswith("telegram:"):
+        text = text[len("telegram:"):].strip()
+    return text if re.fullmatch(r"-?[0-9]{5,20}", text) else ""
+
+for env_key in ("BUTLER_NOTIFY_TARGET", "BUTLER_OWNER_TELEGRAM_ID"):
+    found = parse_id(os.environ.get(env_key))
+    if found:
+        print(found)
+        raise SystemExit(0)
+
+cfg_env = os.environ.get("BUTLER_RUNTIME_CONFIG", "").strip()
+cfg_path = Path(cfg_env).expanduser() if cfg_env else (Path.home() / ".local/share/butler-core/runtime.json")
+try:
+    if not cfg_path.is_symlink() and cfg_path.is_file() and cfg_path.stat().st_size <= 65536:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        schema = data.get("schema") if isinstance(data, dict) else False
+        if isinstance(data, dict) and (schema is None or (type(schema) is int and schema == 1)):
+            found = parse_id(data.get("owner_telegram_id"))
+            if found:
+                print(found)
+                raise SystemExit(0)
+except (OSError, ValueError):
+    pass
+
+oc_path = Path.home() / ".openclaw/openclaw.json"
+try:
+    if not oc_path.is_symlink() and oc_path.is_file() and oc_path.stat().st_size <= 2 * 1024 * 1024:
+        node = json.loads(oc_path.read_text(encoding="utf-8"))
+        for key in ("channels", "telegram", "accounts", "butler"):
+            node = node.get(key) if isinstance(node, dict) else None
+        allow = node.get("allowFrom") if isinstance(node, dict) else None
+        if isinstance(allow, list):
+            ids = [p for item in allow if (p := parse_id(item))]
+            if len(ids) == 1:
+                print(ids[0])
+                raise SystemExit(0)
+except (OSError, ValueError):
+    pass
+PY
+}
+
+TARGET="$(resolve_target 2>/dev/null || true)"
+if [ -z "$TARGET" ]; then
+  echo "butler-notify: Telegram target not configured (set BUTLER_NOTIFY_TARGET / BUTLER_OWNER_TELEGRAM_ID, publish runtime.json, or configure openclaw.json allowFrom)" >&2
+  exit 1
+fi
+# Use the same Node the gateway runs on (resolved from runtime.json, fallback nvm v24.23.0).
+NODE_BIN_DIR=$(/usr/bin/python3 -c 'import json,pathlib; p=pathlib.Path.home()/".local/share/butler-core/runtime.json"; print(json.loads(p.read_text()).get("node_bin","") if p.is_file() else "")' 2>/dev/null || true)
+[ -n "$NODE_BIN_DIR" ] && [ -x "$NODE_BIN_DIR/node" ] || NODE_BIN_DIR="$HOME/.nvm/versions/node/v24.23.0/bin"
+export PATH="$NODE_BIN_DIR:$PATH"
+
+# Use the global openclaw symlink (resolves to dist via PATH-bound node)
+OPENCLAW="/opt/homebrew/bin/openclaw"
+[ -x "$OPENCLAW" ] || OPENCLAW=$(which openclaw 2>/dev/null)
+[ -z "$OPENCLAW" ] && { echo "butler-notify: openclaw not found" >&2; exit 1; }
+
+# Send (silent — no notification ping). Retry on transient gateway WS failures (code 1006),
+# which happen when several dispatched workers hit the gateway at once.
+#
+# BEST-EFFORT: a status notification is never critical. ALWAYS exit 0 so a failed
+# ping is not surfaced to the calling worker as a tool error ("exited 1 with no output").
+# Failures are logged to the lock dir for debugging, not propagated.
+attempt=0
+max=4
+while [ $attempt -lt $max ]; do
+  attempt=$((attempt+1))
+  OUT=$("$OPENCLAW" message send \
+    --channel telegram \
+    --account "$ACCOUNT" \
+    --target "$TARGET" \
+    --silent \
+    --message "$MSG" 2>&1)
+  if print -r -- "$OUT" | grep -q "Sent via"; then
+    print -r -- "$OUT" | grep "Sent via" | tail -1
+    exit 0
+  fi
+  # Transient? (gateway not ready / WS 1006) → backoff and retry
+  if print -r -- "$OUT" | grep -qiE "openclaw doctor|1006|not yet ready|crashed"; then
+    sleep $((attempt * 2))
+    continue
+  fi
+  # Non-transient — log, report softly, but DO NOT fail the worker
+  { echo "[$(date '+%H:%M:%S')] non-transient: $(print -r -- "$OUT" | tail -1)"; } >> "$FAIL_LOG" 2>/dev/null
+  echo "butler-notify: skipped (non-transient send error, logged)"
+  exit 0
+done
+# Exhausted retries — log, soft-report, still exit 0
+{ echo "[$(date '+%H:%M:%S')] gateway unreachable after $max attempts: $MSG"; } >> "$FAIL_LOG" 2>/dev/null
+echo "butler-notify: skipped (gateway busy after $max retries, logged)"
+exit 0

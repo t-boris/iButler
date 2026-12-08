@@ -1,3 +1,7 @@
 """Butler's local observation service. No device or network access on import."""
 
-__version__ = "0.12.9"
+from ._build_info import build_commit, build_info
+
+__version__ = "0.13.0"
+
+__all__ = ["__version__", "build_commit", "build_info"]

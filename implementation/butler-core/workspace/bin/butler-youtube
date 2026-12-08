@@ -1,0 +1,338 @@
+#!/opt/miniconda3/bin/python
+"""Deploy Butler videos to Boris's personal YouTube channel (after his approval)."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
+LOCAL_ROOT = Path(__file__).resolve().parents[1]
+for root in (LOCAL_ROOT, WORKSPACE):
+    if (root / "lib" / "youtube.py").is_file():
+        sys.path.insert(0, str(root))
+        break
+
+from lib import youtube  # noqa: E402
+
+SETUP_TEXT = """\
+Настройка YouTube-деплоя (один раз, ~10 минут)
+==============================================
+
+Нужен OAuth-клиент Google типа «TVs and Limited Input devices» — тогда
+авторизация проходит кодом с любого устройства, без браузера на Mac Studio.
+
+1. Открой https://console.cloud.google.com/ под аккаунтом, которому
+   принадлежит твой YouTube-канал (аккаунт владельца).
+2. Создай проект (или выбери существующий): вверху «Select a project» → New
+   Project → имя, например, butler-youtube → Create.
+3. Включи API: меню → APIs & Services → Library → найди
+   «YouTube Data API v3» → Enable.
+4. Настрой consent screen: APIs & Services → OAuth consent screen →
+   User Type: External → App name: butler-youtube, support email — твой →
+   Save. Скоупы добавлять не обязательно. В разделе Audience / Test users
+   добавь свой Google-аккаунт. Публиковать приложение не нужно
+   (в Testing-режиме refresh-токен живёт 7 дней; после публикации
+   «In production» — бессрочно; можно нажать Publish app без верификации).
+5. Создай ключи: APIs & Services → Credentials → Create Credentials →
+   OAuth client ID → Application type: «TVs and Limited Input devices» →
+   Create → Download JSON.
+6. Положи скачанный файл сюда:
+     ~/.openclaw/credentials/youtube/client_secret.json
+7. Запусти:  ./bin/butler-youtube auth
+   Появится ссылка и код — открой ссылку на телефоне/ноутбуке, введи код,
+   разреши доступ. Токен сохранится, дальше всё автоматически.
+8. Проверь:  ./bin/butler-youtube status
+
+ВАЖНО (ограничение Google): пока API-проект не прошёл верификацию, YouTube
+принудительно ставит видео, загруженным через API, статус «private» —
+независимо от запрошенного. Чтобы видео публиковались как public/unlisted,
+запроси аудит проекта (форма «YouTube API Services - Audit and Quota
+Extension Form»: https://support.google.com/youtube/contact/yt_api_form).
+Для личного канала это обычно одобряют. До одобрения видео будут падать в
+канал приватными — их можно открыть вручную в YouTube Studio.
+
+Квота: загрузка = 1600 ед., дневная квота по умолчанию 10 000 ед. →
+до 6 загрузок в день. Для 2–3 видео в день достаточно.
+"""
+
+
+def _dump(value: object) -> None:
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def _setup(_args: argparse.Namespace) -> int:
+    print(SETUP_TEXT)
+    return 0
+
+
+def _auth(args: argparse.Namespace) -> int:
+    youtube.device_auth(profile=args.profile)
+    info = youtube.channel_info(args.profile)
+    print(f"\nАвторизация успешна. Профиль: {args.profile}. Канал: {info['title']} ({info['channel_id']})")
+    return 0
+
+
+def _status(args: argparse.Namespace) -> int:
+    report = {
+        "profile": args.profile,
+        "client_secret": youtube.CLIENT_SECRET_PATH.is_file(),
+        "token": youtube._token_path(args.profile).is_file(),
+    }
+    if report["client_secret"] and report["token"]:
+        try:
+            report["channel"] = youtube.channel_info(args.profile)
+            report["ready"] = True
+        except youtube.YouTubeError as exc:
+            report["ready"] = False
+            report["error"] = str(exc)
+    else:
+        report["ready"] = False
+        report["hint"] = "run `butler-youtube setup` for instructions"
+    _dump(report)
+    return 0 if report["ready"] else 1
+
+
+# ---------------------------------------------------------------------- butler-core path (W5, DEC-064)
+# While the `youtube` scenario is switched on, an upload is a core operation: the core
+# checks the persona's grant, asks Boris for research/lecture videos (daily news runs
+# under his standing authorization), runs this CLI again with --core-operation, and
+# settles a lost outcome from the channel before any retry. A quoted "--approve-upload"
+# is no longer needed on this path; the core's approval is bound to the file.
+EXIT_CORE_UNAVAILABLE = 3
+EXIT_AWAITING_OWNER = 4
+EXIT_NEEDS_RESOLUTION = 5
+UPLOAD_WAIT_SECONDS = 1900
+# Profiles of the scheduled news episodes (lib/news_video.py PROFILE_RULES); deep-research and
+# lecture are not listed on purpose: those videos still wait for Boris (standing auth 2026-07-19).
+STANDING_PROFILES = ("daily", "butler-daily", "bamberg-daily")
+
+
+def _core():
+    try:
+        from lib import butler_core_client
+    except ImportError:
+        return None
+    return butler_core_client
+
+
+def _persona() -> str:
+    return "bamberg-news" if "workspace-bamberg-news" in str(youtube.CREDENTIALS_DIR) else "butler"
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _core_publish(args: argparse.Namespace, *, run_dir: str | None, path: str | None) -> int:
+    core = _core()
+    persona = _persona()
+    params = {"privacy": args.privacy, "profile": args.profile, "credentials_dir": str(youtube.CREDENTIALS_DIR),
+              "runs_root": str(youtube.news_video.RUNS_ROOT)}
+    if run_dir:
+        resolved = Path(run_dir).expanduser().resolve()
+        episode_path = resolved / "episode.json"
+        try:
+            episode = json.loads(episode_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            print(f"error: episode.json unreadable in {resolved}", file=sys.stderr)
+            return 1
+        video = resolved / "render" / "episode.mp4"
+        if not video.is_file():
+            print(f"error: completed upload artifact is missing: {video}", file=sys.stderr)
+            return 1
+        params.update({"run_dir": str(resolved), "title": args.title or episode.get("title") or episode.get("episode_id"),
+                       "description": args.description})
+        standing = persona == "bamberg-news" or episode.get("profile") in STANDING_PROFILES
+        digest = _sha256(video)
+    else:
+        video = Path(path).expanduser().resolve()
+        if not video.is_file():
+            print(f"error: video file not found: {video}", file=sys.stderr)
+            return 1
+        params.update({"path": str(video), "title": args.title, "description": args.description})
+        standing = False
+        digest = _sha256(video)
+    kind = "youtube.publish_news" if standing else "youtube.publish"
+    # The kind is part of the key: the core refuses one key under different parameters, so an operation recorded
+    # under the wrong kind must not block the corrected one. A second upload of the same file is stopped by the
+    # run's published receipt (or the channel listing for a pending one), not by the key.
+    key = f"youtube:{kind}:{digest}"
+    client = core.Client()
+    try:
+        op = client.execute(kind, persona, f"youtube:{args.profile}", {k: v for k, v in params.items() if v is not None},
+                            key, principal=f"agent:{persona}", timeout=600)
+        deadline = time.monotonic() + UPLOAD_WAIT_SECONDS
+        while op.get("state") in ("requested", "dispatching", "running") and time.monotonic() < deadline:
+            time.sleep(5)
+            op = client.call("operation.get", operation=op["id"])
+    except core.CoreUnavailable:
+        print("error: butler-core unavailable — nothing uploaded, retry later", file=sys.stderr)
+        return EXIT_CORE_UNAVAILABLE
+    except core.CoreError as exc:
+        print(f"error: butler-core refused: {exc.code}: {exc.message}", file=sys.stderr)
+        return 1
+    state = op.get("state")
+    if state == "succeeded":
+        _dump({"status": "published", "operation": op["id"], **(op.get("result") or {})})
+        return 0
+    if state == "awaiting_approval":
+        print(f"Ожидает подтверждения Бориса: запрос отправлен ему в Telegram (операция {op['id']}, "
+              f"код {op.get('review_code')}). После «подтверждаю» загрузка выполнится сама; не повторяйте команду.",
+              file=sys.stderr)
+        return EXIT_AWAITING_OWNER
+    if state == "needs_reconciliation":
+        print(f"error: исход загрузки неизвестен (операция {op['id']}); butler-core не повторяет её. "
+              f"Проверьте канал и подтвердите исход: butler-core resolve {op['id']} done|not_done", file=sys.stderr)
+        return EXIT_NEEDS_RESOLUTION
+    if state in ("requested", "dispatching", "running"):
+        print(f"Загрузка ещё идёт (операция {op['id']}); результат появится в butler-core. Не повторяйте команду.",
+              file=sys.stderr)
+        return 0
+    print(f"error: операция {op['id']}: {state} — {op.get('reason') or 'без причины'}", file=sys.stderr)
+    return 1
+
+
+def _switched() -> bool:
+    core = _core()
+    return bool(core and core.switched("youtube"))
+
+
+def _upload(args: argparse.Namespace) -> int:
+    if not args.dry_run and not args.core_operation and _switched():
+        return _core_publish(args, run_dir=args.run_dir, path=None)
+    receipt = youtube.publish_run_to_youtube(
+        args.run_dir,
+        approval=f"core:{args.core_operation}" if args.core_operation else args.approve_upload,
+        privacy=args.privacy,
+        title=args.title,
+        description=args.description,
+        dry_run=args.dry_run,
+        profile=args.profile,
+    )
+    _dump(receipt)
+    return 0
+
+
+def _upload_file(args: argparse.Namespace) -> int:
+    if not args.dry_run and not args.core_operation and _switched():
+        return _core_publish(args, run_dir=None, path=args.path)
+    receipt = youtube.upload_arbitrary_file(
+        args.path,
+        title=args.title,
+        approval=f"core:{args.core_operation}" if args.core_operation else args.approve_upload,
+        description=args.description or "",
+        privacy=args.privacy,
+        dry_run=args.dry_run,
+        profile=args.profile,
+    )
+    _dump(receipt)
+    return 0
+
+
+def _find(args: argparse.Namespace) -> int:
+    """Settle a lost upload from the channel's own uploads (used by butler-core)."""
+    found = youtube.find_upload(args.title, since_ts=args.since_ts, profile=args.profile)
+    if found and args.write_receipt:
+        youtube.record_found_upload(args.write_receipt, found)
+    _dump(found or {})
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="butler-youtube",
+        description=(
+            "Upload rendered Butler videos to Boris's personal YouTube channel. "
+            "Uploads run ONLY after Boris's explicit confirmation (--approve-upload)."
+        ),
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    setup = sub.add_parser("setup", help="print one-time Google Cloud / OAuth key instructions")
+    setup.set_defaults(handler=_setup)
+
+    auth = sub.add_parser("auth", help="one-time device-code authorization (prints URL + code)")
+    auth.add_argument("--profile", default="default", help="channel profile, e.g. bamberg; each profile = its own token/channel")
+    auth.set_defaults(handler=_auth)
+
+    status = sub.add_parser("status", help="check credentials, token refresh and channel access")
+    status.add_argument("--profile", default="default")
+    status.set_defaults(handler=_status)
+
+    destination = sub.add_parser(
+        "set-destination",
+        help="pin the channel this profile may publish to; uploads elsewhere are refused",
+    )
+    destination.add_argument("channel_id")
+    destination.add_argument("--profile", default="default")
+    destination.set_defaults(
+        handler=lambda args: youtube.configure_destination(args.channel_id, profile=args.profile)
+    )
+
+    upload = sub.add_parser("upload", help="upload a completed news-video run to YouTube")
+    upload.add_argument("run_dir")
+    upload.add_argument("--privacy", choices=("public", "unlisted", "private"), default="public")
+    upload.add_argument("--title", help="override; defaults to episode.json title")
+    upload.add_argument("--description", help="override; defaults to subtitle + credits.md")
+    upload.add_argument(
+        "--approve-upload",
+        help="Boris confirmation reference (his message/quote); REQUIRED for a real upload",
+    )
+    upload.add_argument("--dry-run", action="store_true", help="validate and preview metadata only")
+    upload.add_argument("--profile", default="default", help="target channel profile (default = Butler AI News)")
+    upload.add_argument("--core-operation", help=argparse.SUPPRESS)      # set by butler-core when it runs the upload
+    upload.set_defaults(handler=_upload)
+
+    upload_file = sub.add_parser(
+        "upload-file", help="upload an arbitrary local MP4 (e.g. one-off research video)"
+    )
+    upload_file.add_argument("path")
+    upload_file.add_argument("--title", required=True)
+    upload_file.add_argument("--description")
+    upload_file.add_argument(
+        "--privacy", choices=("public", "unlisted", "private"), default="public"
+    )
+    upload_file.add_argument(
+        "--approve-upload",
+        help="Boris confirmation reference; REQUIRED for a real upload",
+    )
+    upload_file.add_argument("--dry-run", action="store_true")
+    upload_file.add_argument("--profile", default="default")
+    upload_file.add_argument("--core-operation", help=argparse.SUPPRESS)
+    upload_file.set_defaults(handler=_upload_file)
+
+    find = sub.add_parser("find", help="find a recent upload by exact title (settles a lost upload; used by butler-core)")
+    find.add_argument("--title", required=True)
+    find.add_argument("--since-ts", type=float, default=0.0, help="unix time; uploads published earlier are ignored")
+    find.add_argument("--profile", default="default")
+    find.add_argument("--write-receipt", help="finish this pending receipt file when the video is found")
+    find.set_defaults(handler=_find)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        return args.handler(args)
+    except youtube.YouTubeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except youtube.news_video.NewsVideoError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

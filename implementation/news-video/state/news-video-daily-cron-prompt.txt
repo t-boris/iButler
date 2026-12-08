@@ -26,8 +26,8 @@ API is authorized.
 4. Otherwise start exactly one asynchronous video worker and do not wait:
 
    BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start video --backend claude --model claude-sonnet-5 \
-     --project /Users/boris/.openclaw/workspace-butler \
-     --prompt "$(cat /Users/boris/.openclaw/workspace-butler/state/news-video-worker-prompt.txt)
+     --project {{HOME}}/.openclaw/workspace-butler \
+     --prompt "$(cat {{HOME}}/.openclaw/workspace-butler/state/news-video-worker-prompt.txt)
 
    PROFILE=daily
    RUN_ID=<RUN_ID>

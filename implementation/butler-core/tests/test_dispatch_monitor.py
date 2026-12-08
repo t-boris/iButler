@@ -3,7 +3,7 @@
 Eight of eighteen video dispatches since 2026-11-02 were recorded as failed ("worker exited -1") although the Claude CLI had
 written a successful final result minutes after the start; the CLI then kept running (a background task of its own) until the
 monitor's one-hour timeout killed it. The monitor now ends a worker that wrote its final ``result`` and stayed silent, and takes
-the outcome from that result. Runs the repository copy of the dispatcher (news-video/live-patches/lib/dispatch.py).
+the outcome from that result. Runs the tracked repository copy of the dispatcher (implementation/butler-core/workspace/lib/dispatch.py).
 
 BUG-041: 67 dispatches since 2026-11-10 ended ``done`` with a ``PermissionError ... Operation not permitted`` in the worker's
 stderr and nobody could tell what had been refused. The worker's own status and exit code stay as it reported them (a denial
@@ -14,33 +14,30 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
 
-from butler_core.adapters import butler as workspace_adapters
-from test_dispatch import INSTALLED, PYTHON, fake_workspace, substitute
+from support import TRACKED_WORKSPACE
+from test_dispatch import fake_workspace, make_private_home, substitute
 from test_runtime import short_dir
 
-REPOSITORY_COPY = Path(__file__).resolve().parents[2] / "news-video/live-patches/lib/dispatch.py"
+PYTHON = Path(sys.executable)
+REPOSITORY_COPY = TRACKED_WORKSPACE / "lib/dispatch.py"
 RESULT = '{"type":"result","subtype":"%s","is_error":%s,"total_cost_usd":%s,"usage":{"input_tokens":10,"output_tokens":5}}'
 
 
-@unittest.skipUnless(REPOSITORY_COPY.is_file() and PYTHON.exists() and (INSTALLED / "lib/cost.py").is_file(),
-                     "Butler workspace not installed")
 class MonitorHarness(unittest.TestCase):
-    """A fake workspace running the repository copy of the dispatcher, with a recording notifier and gateway CLI."""
+    """A fake workspace running the tracked repository copy of the dispatcher, with a recording notifier and gateway CLI."""
 
     def setUp(self):
         self.root = short_dir()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         # The dispatcher writes wake failures to ~/.openclaw/wrappers/locks/notify-failures.log: never the owner's.
         # Provide a synthetic runtime.json inside the private HOME so wake tests exercise shared config (BUG-043).
-        self.private_home = short_dir()
+        self.private_home = make_private_home()
         self.addCleanup(shutil.rmtree, self.private_home, ignore_errors=True)
-        runtime_dir = self.private_home / ".local/share/butler-core"
-        runtime_dir.mkdir(parents=True)
-        (runtime_dir / "runtime.json").write_text(json.dumps({"schema": 1, "owner_telegram_id": "900001"}))
         self.ws = fake_workspace(self.root, dispatcher=REPOSITORY_COPY)
         source = (self.ws / "lib/dispatch.py").read_text()
         # Seconds instead of minutes, so the tests wait for the real mechanism and not for a clock.
@@ -91,8 +88,6 @@ class MonitorHarness(unittest.TestCase):
         return result, meta, (directory / "stderr.log").read_text(), (directory / "output.log").read_text(), took
 
 
-@unittest.skipUnless(REPOSITORY_COPY.is_file() and PYTHON.exists() and (INSTALLED / "lib/cost.py").is_file(),
-                     "Butler workspace not installed")
 class MonitorTest(MonitorHarness):
     def test_a_worker_that_hangs_after_its_final_result_is_ended_and_counted_as_finished(self):
         self.backend(f"echo '{RESULT % ('success', 'false', '4.0')}'\nexec sleep 600\n")
@@ -145,8 +140,6 @@ class MonitorTest(MonitorHarness):
         self.assertNotIn("final result", stderr)
 
 
-@unittest.skipUnless(REPOSITORY_COPY.is_file() and PYTHON.exists() and (INSTALLED / "lib/cost.py").is_file(),
-                     "Butler workspace not installed")
 class StatusNoiseTest(MonitorHarness):
     """BUG-038: one status message per dispatch (3,113 in 27 days, about 7 for each of 426 dispatches).
 
@@ -188,7 +181,8 @@ class StatusNoiseTest(MonitorHarness):
 
     def test_the_worker_is_no_longer_asked_for_start_milestone_and_end_messages(self):
         done = subprocess.run([str(PYTHON), "-c", "from lib import dispatch; print(dispatch.NOTIFY_PREAMBLE)"], cwd=self.ws,
-                              capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONPATH": str(self.ws)})
+                              capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PYTHONPATH": str(self.ws), "HOME": str(self.private_home)})
         self.assertEqual(done.returncode, 0, done.stderr)
         preamble = done.stdout
         for old in ("AT START", "AT EACH MILESTONE", "AT END", "Required updates"):
@@ -197,8 +191,6 @@ class StatusNoiseTest(MonitorHarness):
         self.assertIn("butler-notify", preamble)
 
 
-@unittest.skipUnless(REPOSITORY_COPY.is_file() and PYTHON.exists() and (INSTALLED / "lib/cost.py").is_file(),
-                     "Butler workspace not installed")
 class WakeReplayTest(MonitorHarness):
     """BUG-030: a dropped wake is retried once if it is under 24 hours old and was a definite failure; everything else is
     reported once. The append-only pending-wakes.jsonl is never rewritten, resolutions go to a file of their own."""
@@ -348,8 +340,6 @@ class WakeReplayTest(MonitorHarness):
         self.assertEqual(self.wake_count(), 1)                        # the gateway is not answering: no point
 
 
-@unittest.skipUnless(REPOSITORY_COPY.is_file() and PYTHON.exists() and (INSTALLED / "lib/cost.py").is_file(),
-                     "Butler workspace not installed")
 class WakeObservabilityTest(MonitorHarness):
     """BUG-043: a failure in the wake path is logged, never swallowed."""
 
@@ -411,26 +401,25 @@ class WakeObservabilityTest(MonitorHarness):
         self.assertEqual(self.wakes(), "")
 
 
-HOME = str(Path.home())
-VAULT_RULE = f"{HOME}/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md"
-VAULT_NOTE = f"{HOME}/Documents/KnowledgeDB/Research/note-1234567890.md"
-
-
 def refused(path):
     return f"PermissionError: [Errno 1] Operation not permitted: '{path}'"
 
 
-@unittest.skipUnless(REPOSITORY_COPY.is_file() and PYTHON.exists() and (INSTALLED / "lib/cost.py").is_file(),
-                     "Butler workspace not installed")
 class AccessDenialTest(MonitorHarness):
     """BUG-041: access denials are evidence on the run, in the owner's status line and in the butler's wake."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = str(self.private_home)
+        self.vault_rule = f"{self.home}/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md"
+        self.vault_note = f"{self.home}/Documents/KnowledgeDB/Research/note-1234567890.md"
 
     def succeed_after(self, *stderr_lines, code=0):
         echo = "".join(f"echo \"{line}\" >&2\n" for line in stderr_lines)
         self.backend(echo + f"echo '{RESULT % ('success', 'false', '1.0')}'\nexit {code}\n")
 
     def test_a_done_run_keeps_its_status_and_records_how_often_and_where_access_was_denied(self):
-        self.succeed_after(refused(VAULT_RULE), refused(VAULT_RULE), refused(VAULT_NOTE))
+        self.succeed_after(refused(self.vault_rule), refused(self.vault_rule), refused(self.vault_note))
         result, meta, *_ = self.run_monitor()
         self.assertEqual((result["exit_code"], meta["status"]), (0, "done"))          # the worker's own outcome stays
         self.assertEqual(result["denials"]["count"], 3)
@@ -439,45 +428,45 @@ class AccessDenialTest(MonitorHarness):
         self.assertEqual(meta["denials"], result["denials"])
 
     def test_only_masked_details_are_stored(self):
-        self.succeed_after(refused(VAULT_RULE))
+        self.succeed_after(refused(self.vault_rule))
         result, meta, *_ = self.run_monitor()
-        self.assertNotIn(HOME, json.dumps(result))
-        self.assertNotIn(HOME, json.dumps(meta))
+        self.assertNotIn(self.home, json.dumps(result))
+        self.assertNotIn(self.home, json.dumps(meta))
 
     def test_at_most_five_paths_are_kept_but_every_denial_is_counted(self):
-        self.succeed_after(*[refused(f"{HOME}/Documents/KnowledgeDB/n{i}.md") for i in range(8)])
+        self.succeed_after(*[refused(f"{self.home}/Documents/KnowledgeDB/n{i}.md") for i in range(8)])
         result, *_ = self.run_monitor()
         self.assertEqual(result["denials"]["count"], 8)
         self.assertEqual(len(result["denials"]["paths"]), 5)
 
     def test_the_owner_status_line_says_so(self):
-        self.succeed_after(refused(VAULT_RULE), refused(VAULT_NOTE))
+        self.succeed_after(refused(self.vault_rule), refused(self.vault_note))
         self.run_monitor()
         final = self.notes().strip().splitlines()[-1]
         self.assertIn("✅", final)
         self.assertIn("2 access denials", final)
         self.assertIn("~/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md", final)
-        self.assertNotIn(HOME, self.notes())
+        self.assertNotIn(self.home, self.notes())
 
     def test_the_butler_is_told_to_verify_the_effect_before_reporting_success(self):
-        self.succeed_after(refused(VAULT_RULE))
+        self.succeed_after(refused(self.vault_rule))
         self.run_monitor()
         wake = self.wakes()
         self.assertIn("denied 1 time", wake)
         self.assertIn("~/Documents/KnowledgeDB/Butler/Rules/L-2026-05-26-1.md", wake)
         self.assertIn("verify", wake)
         self.assertIn("before you report success", wake)
-        self.assertNotIn(HOME, wake)
+        self.assertNotIn(self.home, wake)
 
     def test_a_denial_the_worker_recovered_from_is_still_reported_not_hidden_and_not_turned_into_a_failure(self):
         # An optional probe (a chmod on a rule file) refused, the job then finished: indistinguishable from a lost write
         # by stderr alone, so the run stays done and the verification is handed to the butler.
-        self.succeed_after(f"chmod: {VAULT_RULE}: Operation not permitted", "continuing with the core operation")
+        self.succeed_after(f"chmod: {self.vault_rule}: Operation not permitted", "continuing with the core operation")
         result, meta, *_ = self.run_monitor()
         self.assertEqual((result["exit_code"], meta["status"], result["denials"]["count"]), (0, "done", 1))
 
     def test_a_failed_run_keeps_the_evidence_too(self):
-        self.succeed_after(refused(VAULT_RULE), code=3)
+        self.succeed_after(refused(self.vault_rule), code=3)
         result, meta, *_ = self.run_monitor()
         self.assertEqual((result["exit_code"], meta["status"], result["denials"]["count"]), (3, "failed", 1))
 

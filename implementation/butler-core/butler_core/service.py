@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from . import __version__
+from ._build_info import build_commit
 from .adapters.base import Ambiguous, NotDispatched, Rejected
 from .adapters.display import DisplayClient
 from .approvals import Approvals, review_code
@@ -799,7 +800,7 @@ class Core:
         seen = self.store.meta("bridge_seen")
         now = self.clock()
         latest_weekly = self.weekly_report.latest()
-        return {"core": __version__, "python": platform.python_version(), "schema": self.store.schema_version,
+        return {"core": __version__, "commit": build_commit(), "python": platform.python_version(), "schema": self.store.schema_version,
                 "config": version, "started_at": self.started_at, "ready_at": self.ready_at,
                 "tasks": counts, "operations": ops, "deliveries": deliveries,
                 "bridge": {"version": self.store.meta("bridge_version"), "host": self.store.meta("bridge_host"),

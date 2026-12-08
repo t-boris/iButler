@@ -1,7 +1,9 @@
-"""Deploy the verified paired release through the project's existing launch agents.
+"""DEPRECATED for production releases: use ``implementation/deploy/bin/deploy-ambient-awareness`` instead.
 
-Run only after verify_attention.py succeeds. Private rollback copies stay outside
-the checkout; the evidence report contains versions, counts and hashes only.
+See ``docs/DEPLOYMENT.md`` for the canonical four-command production deployment workflow,
+commit selection, owner authorization, and read-only drift verification.
+
+Legacy paired release script retained only for historical reference.
 """
 from __future__ import annotations
 import datetime as dt

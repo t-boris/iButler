@@ -1,10 +1,10 @@
 """BUG-028: non-blocking System 1 startup loading, structured core.log timings, store indexes,
 and bounded O(1) inbox buffer operations for tg-userbot.
 
-Pure unit tests run on any clean checkout without installed workspace files.
-Installed-library tests copy ``~/.openclaw/workspace-butler/lib/inbox.py`` into a temporary
-workspace (never modifying live files or live ``buffer.jsonl``) and compare unpatched
-control behaviour against the assertion-guarded patch.
+Both pure unit tests and library harness tests run on any clean checkout using the tracked
+``implementation/butler-core/workspace/lib/inbox.py`` copied into a temporary workspace
+(never modifying live files or live ``buffer.jsonl``) and compare unpatched control
+behaviour against the assertion-guarded patch.
 """
 from __future__ import annotations
 
@@ -34,9 +34,10 @@ from butler_core.routing import Shadow
 from butler_core.server import Server
 from butler_core.service import Core
 from butler_core.store import MIGRATIONS, Store
-from support import CoreCase, base_config, require_files
+from support import TRACKED_WORKSPACE, CoreCase, assert_tracked_files, base_config
+from test_dispatch import substitute_any
 
-INSTALLED_INBOX = Path.home() / ".openclaw/workspace-butler/lib/inbox.py"
+TRACKED_INBOX = TRACKED_WORKSPACE / "lib/inbox.py"
 CLIENT_FILE = Path(__file__).resolve().parents[1] / "butler_core/client.py"
 PATCH_FILE = Path(__file__).resolve().parents[1] / "workspace/patches/inbox_bounded_buffer.py"
 
@@ -411,22 +412,28 @@ class InboxPatchScriptTest(unittest.TestCase):
                 self.assertEqual(inbox_patch.main(["--target", str(Path(folder) / "missing.py")]), 2)
 
     def test_installed_library_has_expected_shape(self):
-        require_files(INSTALLED_INBOX)
-        self.assertIn(inbox_patch.state(INSTALLED_INBOX.read_text()), ("needed", "patched"))
+        assert_tracked_files(TRACKED_INBOX)
+        text = TRACKED_INBOX.read_text()
+        self.assertEqual(inbox_patch.state(text), "patched")
+        self.assertEqual(inbox_patch.apply_patch(inbox_patch.revert(text)), text)
 
 
 def _load_temp_inbox(root: Path, *, patched: bool, core_client_stub=None):
-    """Copy installed lib/inbox.py into a temp workspace, optionally apply/revert patch, and import."""
-    require_files(INSTALLED_INBOX)
+    """Copy tracked lib/inbox.py into a temp workspace, optionally apply/revert patch, and import."""
+    assert_tracked_files(TRACKED_INBOX)
     ws = (root / ("ws_patched" if patched else "ws_control")).resolve()
     (ws / "lib").mkdir(parents=True, exist_ok=True)
-    raw = INSTALLED_INBOX.read_text()
+    raw = TRACKED_INBOX.read_text()
     base = inbox_patch.revert(raw)
     source = inbox_patch.apply_patch(base) if patched else base
-    marker = 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")'
-    if marker not in source:
-        raise AssertionError(f"expected {marker!r} in installed inbox.py")
-    source = source.replace(marker, f'WORKSPACE = Path("{ws}")', 1)
+    source = substitute_any(
+        source,
+        (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE = Path("{ws}")',
+    )
     target = ws / "lib/inbox.py"
     target.write_text(source)
     (ws / "lib/__init__.py").write_text("")
@@ -489,10 +496,10 @@ class _StubCoreClient:
 
 
 class InboxGrowthHarnessTest(unittest.TestCase):
-    """Control vs patched tests against a temporary copy of installed lib/inbox.py."""
+    """Control vs patched tests against a temporary copy of tracked lib/inbox.py."""
 
     def setUp(self):
-        require_files(INSTALLED_INBOX)
+        assert_tracked_files(TRACKED_INBOX)
         self.tmp = Path(tempfile.mkdtemp(prefix="inbox-growth-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
@@ -716,7 +723,9 @@ class InboxGrowthHarnessTest(unittest.TestCase):
         ws, _ = _load_temp_inbox(self.tmp, patched=True, core_client_stub=client_src)
 
         def run_lib(code):
-            env = {**os.environ, "PYTHONPATH": str(ws),
+            home = self.tmp / "home"
+            home.mkdir(exist_ok=True)
+            env = {**os.environ, "HOME": str(home), "PYTHONPATH": str(ws),
                    "BUTLER_CORE_STATE": str(core.store.root),
                    "BUTLER_CORE_SOCKET": str(sockdir / "core.sock")}
             return subprocess.run([sys.executable, "-c", "from lib import inbox\n" + code],

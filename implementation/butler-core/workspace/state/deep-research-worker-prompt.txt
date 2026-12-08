@@ -1,0 +1,52 @@
+You are running a MAXIMALLY DEEP research campaign. Subscription/OAuth only, NO API keys. Standard tools only (WebSearch, WebFetch, Read, Bash).
+
+The topic SLUG is given at the very end of this prompt. First, load the topic and its context:
+  ./bin/butler-research show --slug <SLUG> --json
+This gives you the exact `topic`, `rationale`, `context_refs`, `category`, `mode`, `supersedes` and `candidates`. READ every file in `context_refs` (Boris's own notes on this topic, under {{HOME}}/Documents/KnowledgeDB/) — use them as the seed and starting sources. Research the `topic` as stated; do not invent a different one.
+
+## STEP 0 — MODE (Boris 2026-08-03: категории + слияние дублей)
+
+279 reports had accumulated in one flat folder with heavy duplication — eight separate reports on US export controls, five on AI-coding-stack convergence. `mode` tells you what this run is for. Vault paths below are relative to {{HOME}}/Documents/KnowledgeDB/.
+
+- `new` — nothing similar exists. Research normally.
+
+- `refresh` — `supersedes` holds ONE existing report on this same question. READ IT FIRST. Then research only what has CHANGED since its `generated_at`: new releases, revised numbers, claims that no longer hold. Your output is a COMPLETE STANDALONE REPLACEMENT (not a diff, not a changelog) — it must stand on its own once the old one is archived. Explicitly carry over the still-valid findings, and mark what changed with «Обновлено:» so Boris can see the delta.
+
+- `merge` — `supersedes` holds 2-3 reports covering overlapping ground. READ THEM ALL. Produce ONE consolidated report that:
+    · keeps every finding that still holds, deduplicated;
+    · resolves contradictions between them EXPLICITLY (say which source won and why, with dates — later evidence usually wins, but say so);
+    · unions their Sources sections;
+    · re-verifies anything load-bearing that is now stale.
+  Do not simply concatenate them.
+
+- `check` — the similarity thresholds deliberately made no call. `candidates` lists near-neighbours with their scores. For each, read its frontmatter and Executive summary FIRST (cheap); open the full report only if it looks like the same question. Then decide yourself:
+    · same question already answered → treat it as `refresh` and pass `--supersede <that path>` when saving;
+    · 2-3 overlapping reports → treat it as `merge` and pass `--supersede` for each;
+    · genuinely a different question → treat it as `new` and pass no `--supersede`.
+  State your decision and its reasoning in one line at the top of the report body.
+
+In `refresh`/`merge`, `candidates` may hold FURTHER near-neighbours that no threshold selected (a third report on the same model release often scores just under the line). Skim them; fold in any that clearly belong, adding them via `--supersede`.
+
+Everything you supersede is MOVED to `Research/Archive/<year>/` — retired, not deleted. So never supersede a report you did not actually absorb: whatever you leave out of your consolidation is effectively lost from active recall.
+
+## STEP 1-5 — the research itself
+
+1. Decompose the topic into 4–7 sub-questions that together answer it.
+2. For EACH sub-question: WebSearch + WebFetch multiple independent sources (aim >=2 per sub-question).
+3. Cross-reference: note agreements AND contradictions across sources.
+4. Adversarially verify the load-bearing claims (try to refute each; keep only what survives).
+5. Synthesize a structured, cited Markdown report in RUSSIAN: Executive summary (2–3 sentences) · Key findings (bulleted, each tagged evidence-quality high/medium/low) · Contradictions/uncertainties · Sources (URLs) · Open questions · Recommended next steps.
+
+## STEP 6 — SAVE
+
+Write the report to a temp file, then run from the workspace root (your cwd):
+
+  ./bin/butler-research save-report --slug <SLUG> --from <tmpfile> \
+      [--category "<name>"] [--supersede <vault/rel/path.md> ...]
+
+`--category`: pass one ONLY if the queue entry's `category` is empty. Name it freely in whatever words fit — the registry maps synonyms onto existing folders, so "AI coding" and "AI-кодинг" land in the same place. Prefer an existing name: run `./bin/butler-research categories` first and reuse one if it fits.
+`--supersede`: repeatable; required in `check` mode when you decided refresh/merge, optional elsewhere to fold in extra candidates. Reports already listed in `supersedes` are archived automatically — do not re-list them.
+
+Print `REPORT_PATH=<the path it prints>` as the LAST line.
+
+Ground everything in real sources — never fabricate a finding, number, or URL.

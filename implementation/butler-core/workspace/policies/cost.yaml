@@ -1,0 +1,46 @@
+# Model Cost Routing Policy — encodes section 16 of docs/AI-Butler-Architecture.md
+# Source rule: "Direct API keys are fallback only, disabled by default,
+# confirmation-gated, and capped" (architecture lines 127-138).
+
+defaults:
+  prefer_subscription: true
+  prefer_local_for_simple_jobs: true
+  direct_api_default: disabled
+  confirmation_required_above_usd: 0.10  # per-call estimate; tune later
+
+routing:
+  # Coding work — needs a coding backend
+  - match: { job_kind: coding }
+    chain:
+      - { provider: claude-cli, model: claude-sonnet-4-6, source: subscription }
+      - { provider: claude-cli, model: claude-opus-4-7,   source: subscription, only_if: high_complexity }
+      - { provider: codex,      model: gpt-5.5,           source: subscription, fallback: true }
+      - { provider: opencode,                              source: existing_login, fallback: true }
+
+  # Deep research — long context, citation-heavy
+  - match: { job_kind: research }
+    chain:
+      - { provider: codex,      model: gpt-5.5, source: subscription }
+      - { provider: claude-cli, model: claude-sonnet-4-6, source: subscription, fallback: true }
+
+  # Simple summarization / formatting — prefer local
+  - match: { job_kind: [summarize, format, classify] }
+    chain:
+      - { provider: local,      model: any_available, source: local }
+      - { provider: claude-cli, model: claude-haiku-4-5, source: subscription, fallback: true }
+
+  # Fallback when subscriptions unavailable
+  - match: { job_kind: any }
+    chain:
+      - { provider: anthropic,  model: claude-haiku-4-5, source: api_key, requires_confirmation: true }
+
+budgets:
+  daily_usd: 5.00                 # TODO(boris): set actual budget
+  weekly_usd: 25.00
+  monthly_usd: 100.00
+  on_breach: pause_non_critical   # alternatives: block_all, alert_only
+
+audit:
+  log_file: logs/cost.jsonl
+  capture_tokens: true
+  capture_estimated_usd: true

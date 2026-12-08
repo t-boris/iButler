@@ -1,0 +1,33 @@
+#!/bin/zsh
+# butler-interest — add / read entries in Goals/Interests.md
+# Usage:
+#   butler-interest add "AI agent architectures"
+#   butler-interest add --section people "@simonw"
+#   butler-interest add --section learning "Rust async runtimes"
+#   butler-interest add --section "not" "crypto trading"
+#   butler-interest read
+#   butler-interest ensure
+#
+# Sections: topics (default), people, learning, inspirations, not
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+
+case "$1" in
+  add)
+    shift
+    python3 -m lib.interests add "$@"
+    ;;
+  read)
+    python3 -m lib.interests read
+    ;;
+  ensure)
+    python3 -m lib.interests ensure
+    ;;
+  ""|-h|--help)
+    head -12 "$0" | tail -11 | sed 's/^# \?//'
+    ;;
+  *)
+    echo "unknown subcommand: $1 (use add|read|ensure)" >&2; exit 2 ;;
+esac

@@ -1,0 +1,19 @@
+#!/bin/zsh
+# butler-lesson — priority-weighted lessons store.
+# Usage:
+#   butler-lesson list [--n 20]              # top N by priority
+#   butler-lesson get  L-2026-05-26-1        # full text of one lesson
+#   butler-lesson search 'keyword'           # find lessons by title/body
+#   butler-lesson confirm L-2026-05-26-1     # mark useful (priority++)
+#   butler-lesson auto-confirm [--hours 24]  # scan recent sessions, +0.5 per keyword-match lesson
+#   butler-lesson decay [--days 30]          # decay stale (priority--)
+#   butler-lesson add  L-YYYY-MM-DD-N "title" < body.md   # append new lesson
+set -e
+case "$1" in
+  -h|--help|"")
+    head -10 "$0" | tail -9 | sed 's/^# \{0,1\}//'
+    exit 0 ;;
+esac
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+python3 -m lib.lessons "$@"

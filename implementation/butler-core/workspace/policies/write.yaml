@@ -1,0 +1,234 @@
+# Obsidian Write Policy — encodes section 9 of docs/AI-Butler-Architecture.md
+# Enforced by the obsidian-write-adapter skill. The adapter is the ONLY
+# component allowed to write to the vault.
+#
+# Vault: ~/Documents/KnowledgeDB (confirmed by .obsidian/ folder)
+#
+# Policy verbs:
+#   allow              — write proceeds after schema/path validation only
+#   stage_then_confirm — write goes to staging buffer; owner approval applies it
+#   confirm            — owner approval required before write
+#   block              — never write without an explicit policy change
+
+vault:
+  path: ~/Documents/KnowledgeDB
+  # TODO(boris) Q1: spec uses "Daily/" — your vault has "Daily Notes/". Pick one
+  # convention for the Butler to write to. Below assumes vault's existing names.
+
+paths:
+  daily_notes:        "Daily Notes/{YYYY-MM-DD}.md"        # existing folder; vault uses flat layout (verified 2026-05-26)
+  task_inbox:         "Tasks/Inbox.md"                       # NEW — folder doesn't exist yet
+  task_active:        "Tasks/Active.md"
+  task_waiting:       "Tasks/Waiting.md"
+  task_done:          "Tasks/Done.md"
+  project_folder:     "Projects/{project_id}/"               # vault has Projects/ already
+  knowledge_folder:   "Knowledge/"                            # NEW
+  research_folder:    "Research/"                             # NEW
+  news_folder:        "News/"                                 # NEW
+  goal_folder:        "Goals/"                                # vault has Goals/ already
+  staging:            "_staging/butler/{YYYY-MM-DD}/"        # all staged writes go here first
+
+rules:
+  # Daily notes & task capture — low-risk append, no confirmation
+  - match: { kind: append, path: "Daily Notes/**" }
+    action: allow
+    require_schema: true
+
+  - match: { kind: create, path: "Daily Notes/**" }
+    action: allow
+    reason: creating today's empty daily note is append-equivalent
+
+  - match: { kind: edit, path: "Daily Notes/**" }
+    action: allow
+    reason: section-aware appends use edit semantics (rebuild whole file with bullet inserted)
+
+  # People — the inbox classifier (and chat) records dated observations about people.
+  # Append/create are additive (a new note or a dated block); never overwrite human
+  # content, so `edit` stays default (confirm/block).
+  - match: { kind: append, path: "People/**" }
+    action: allow
+    reason: dated observations appended to a person note are low-risk, additive
+
+  - match: { kind: create, path: "People/**" }
+    action: allow
+    reason: a new person note (first time we hear about someone) is append-equivalent
+
+  - match: { kind: append, path: "Tasks/**" }
+    action: allow
+    reason: task list files are owned by butler; status moves append to destination
+
+  - match: { kind: edit, path: "Tasks/**" }
+    action: allow
+    reason: status moves rewrite the source list file to drop the moved task
+
+  - match: { kind: create, path: "Goals/Reviews/**" }
+    action: stage_then_confirm
+    reason: weekly reviews are large generated content; stage for owner approval
+
+  # Goal notes (interests, vision, watchlists, per-goal pages) — owner-authored or butler-bootstrapped.
+  # Goals/Reviews/** stays staged (rule above wins by being more specific + listed first).
+  - match: { kind: create, path: "Goals/**" }
+    action: allow
+    reason: goal notes (interests.md, vision.md, per-goal pages) are low-risk owner content
+
+  - match: { kind: append, path: "Goals/**" }
+    action: allow
+    reason: appending new interests/opportunities/notes to goal pages
+
+  - match: { kind: edit, path: "Goals/**" }
+    action: allow
+    reason: butler updates last_reviewed timestamps and status fields in goal notes
+
+  - match: { kind: status_transition, allowed_from_to: [
+      [captured, triaged], [triaged, scheduled], [scheduled, in_progress],
+      [in_progress, review], [review, done], [triaged, waiting], [waiting, triaged]
+    ]}
+    action: allow
+
+  - match: { kind: status_transition, to: [dropped] }
+    action: confirm
+    reason: prevents accidental loss of commitment
+
+  # Project chat digests (message ingest, Phase 2) — auto-allowed WITH source
+  # metadata, like Research. Dated artifacts from allowlisted project chats.
+  # MUST precede the general Projects/** stage rule (first match wins).
+  # (Boris approved this policy addition 2026-05-30.)
+  - match: { kind: create, path: "Projects/*/Chat Digests/**", has_source_metadata: true }
+    action: allow
+    reason: dated chat-digest artifacts from allowlisted project chats; source-traced
+
+  # Project notes — grounded, source-tagged appends (ingest classifier / project-bot
+  # status) are additive and traceable; allow only WITH source metadata. (Boris
+  # approved 2026-05-30.) Must precede the general create-stage rule below.
+  - match: { kind: append, path: "Projects/**", has_source_metadata: true }
+    action: allow
+    reason: grounded source-tagged project note appends are additive
+
+  # New project from conversation/ingest — create its source-tagged note (e.g.
+  # Notes.md) directly. (Boris 2026-06-01: when he names a new project, record it,
+  # don't only make a task.) Must precede the general create-stage rule below.
+  - match: { kind: create, path: "Projects/**", has_source_metadata: true }
+    action: allow
+    reason: source-tagged project note for a newly-named project is an additive record
+
+  # Project docs — staged
+  - match: { kind: create, path: "Projects/**" }
+    action: stage_then_confirm
+    reason: generated docs may be large; owner reviews diff before apply
+
+  - match: { kind: edit, path: "Projects/**", existing_author: human }
+    action: confirm
+    reason: human-authored content is valuable
+
+  # Research notes — sourced are allowed; promotion to KB needs review
+  - match: { kind: create, path: "Research/**", has_source_metadata: true }
+    action: allow
+    reason: preserves traceability
+
+  # Corrections to a butler report (Boris 2026-10-26: "Allow additive corrections").
+  # Report CONTENT stays write-once for edit/overwrite; only a dated, source-tagged
+  # append is allowed, and only onto a file whose OWN frontmatter says
+  # managed_by: ai-butler (vault.append() reads that from the file, so the caller
+  # cannot assert it). Boris's notes in the same folder stay untouchable.
+  - match: { kind: append, path: "Research/AI Generated Research/**", has_source_metadata: true, managed_by: ai-butler }
+    action: allow
+    reason: a dated, source-tagged correction appended to a butler-managed report is additive and traceable
+
+  # News digests generated by scheduled Butler jobs (incl. message-channel analysis).
+  - match: { kind: create, path: "News/Daily Digests/**" }
+    action: allow
+    reason: scheduled news digests are append-only dated artifacts
+
+  - match: { kind: append, path: "News/Daily Digests/**" }
+    action: allow
+    reason: appending an analyzed section to today's digest is low-risk + additive
+
+  # Knowledge notes from Boris directly — high trust, no staging.
+  - match: { kind: create, path: "Knowledge/**", from: boris-said }
+    action: allow
+    reason: explicit fact from Boris is high-trust; provenance recorded in frontmatter
+
+  - match: { kind: append, path: "Knowledge/**", from: boris-said }
+    action: allow
+    reason: refining/extending Boris-sourced knowledge notes is low-risk
+
+  # Travel notes from Boris-provided itineraries/bookings — source-tagged,
+  # additive personal planning material.
+  - match: { kind: create, path: "Travel/**", from: boris-said, has_source_metadata: true }
+    action: allow
+    reason: travel plans explicitly provided by Boris are high-trust personal notes
+
+  - match: { kind: append, path: "Travel/**", from: boris-said, has_source_metadata: true }
+    action: allow
+    reason: adding Boris-provided travel facts is low-risk and source-traced
+
+  - match: { kind: edit, path: "Travel/**", from: boris-said, has_source_metadata: true }
+    action: allow
+    reason: rebuilding Butler-managed travel guides from Boris-provided sources is source-traced
+
+  - match: { kind: create, path: "Knowledge/**", from: [research, news] }
+    action: confirm
+    reason: prevents KB pollution by low-quality claims
+
+  # Butler-managed research-queue stub cleanup (butler-research remove). Narrow:
+  # only the To Research/ stubs the butler itself created (managed_by guard is also
+  # enforced in vault.delete). Must precede the catch-all destructive rule below.
+  - match: { kind: delete, path: "Research/To Research/**", managed_by: ai-butler }
+    action: allow
+    reason: removing a butler-managed research-queue stub on dequeue/remove
+
+  # Butler-managed research archiving (Boris 2026-08-03: "старые архивировать,
+  # дубли сливать"). The vault stays write-once for CONTENT — these rules only let
+  # the butler change the LOCATION of artifacts it created itself. vault.move()
+  # additionally enforces `managed_by: ai-butler` from the file's own frontmatter
+  # and checks BOTH source and destination against these rules, so a report can
+  # only land somewhere it could also have been created.
+  - match: { kind: move, path: "Research/AI Generated Research/**", managed_by: ai-butler }
+    action: allow
+    reason: filing a butler report into its category folder / archiving a superseded one
+
+  - match: { kind: move, path: "Research/Archive/**", managed_by: ai-butler }
+    action: allow
+    reason: destination for superseded butler reports
+
+  - match: { kind: move, path: "Research/To Research/**", managed_by: ai-butler }
+    action: allow
+    reason: moving a completed research-queue stub into To Research/_done/
+
+  # Back Burner researcher (Boris 2026-10-27): long-running research folders the butler improves in place
+  # overnight. An opt-in zone: lib/backburner.py is the only writer; it validates the model's output,
+  # snapshots the folder and journals the run before anything lands here, and tags every write with
+  # `from: backburner` plus source metadata. `from` is a LIST on purpose: _match_rule tests membership, so a
+  # plain string would also match any value that merely contains it.
+  - match: { kind: create, path: "Back Burner/**", has_source_metadata: true, from: [backburner] }
+    action: allow
+    reason: the Back Burner harness creates a new note or its own _researcher/ files in an opted-in folder
+
+  - match: { kind: edit, path: "Back Burner/**", has_source_metadata: true, from: [backburner] }
+    action: allow
+    reason: the Back Burner harness improves a note in place after its own validation and snapshot
+
+  # Undo never deletes: a file the researcher created is MOVED aside. vault.move() additionally requires
+  # `managed_by: ai-butler` in the file's own frontmatter (the harness stamps it on every file it creates)
+  # and checks source and destination against this rule.
+  - match: { kind: move, path: "Back Burner/**", managed_by: ai-butler }
+    action: allow
+    reason: undo files away a note the researcher created (Back Burner/**/_researcher/undone/)
+
+  # Catch-all destructive
+  - match: { kind: any, action: [delete, rename, bulk_rewrite, move] }
+    action: confirm
+    reason: always confirmed; spec section 9 last row
+
+  # Default deny — spec section 17 "deny by default, allow explicitly"
+  - match: { kind: any }
+    action: block
+    reason: no rule allows this operation (default deny); see policies/write.yaml
+
+backup:
+  before_write: snapshot_to_logs  # logs/obsidian-snapshots/{YYYY-MM-DD}/
+  retention_days: 30
+
+audit:
+  log_file: logs/obsidian-writes.jsonl
+  include_diff: true

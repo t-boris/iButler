@@ -1,0 +1,134 @@
+#!/bin/zsh
+# butler-task — manage tasks in Todoist (the master system). Every change is pushed
+# to Todoist immediately, then the local mirror is refreshed. Reads come from the
+# local cache (fast, offline-tolerant); run `butler-todoist sync` to refresh it.
+#
+# Usage:
+#   butler-task add "title"                      capture into Todoist Inbox
+#   butler-task add --project Viva --due "tomorrow" --priority 4 --label code "title"
+#   butler-task add --parent <id-prefix> "subtask title"
+#   butler-task list [inbox|active|waiting|done]  (default: inbox) — from cache
+#   butler-task done <id-prefix|text>            complete a task
+#   butler-task reopen <id-prefix|text>          un-complete a task
+#   butler-task move <id-prefix|text> <active|waiting|inbox>
+#   butler-task comment <id-prefix|text> "note"  add a comment
+#   butler-task delete <id-prefix|text>          ⚠ irreversible — agent must confirm first
+#   butler-task review                           open tasks grouped by urgency
+#
+# Notes:
+#  * --due accepts natural language ("tomorrow", "every Monday") parsed by Todoist.
+#  * --priority is 1..4 where 4 = highest (Todoist convention).
+#  * id-prefix matches the start of a task id; if no id matches, a case-insensitive
+#    text substring is tried. Ambiguous matches are listed — the agent disambiguates.
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+cd "$WORKSPACE"
+
+case "$1" in
+  add)
+    shift
+    PROJECT=""; DUE=""; PRIORITY=""; LABEL=""; PARENT=""
+    while [[ "$1" == --* ]]; do
+      case "$1" in
+        --project)  PROJECT="$2";  shift 2 ;;
+        --due)      DUE="$2";      shift 2 ;;
+        --priority) PRIORITY="$2"; shift 2 ;;
+        --label)    LABEL="$2";    shift 2 ;;
+        --parent)   PARENT="$2";   shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    TITLE="$*"
+    [ -z "$TITLE" ] && { echo "usage: butler-task add [--project P] [--due D] [--priority N] [--label L] [--parent ID] 'title'" >&2; exit 2; }
+    PROJECT="$PROJECT" DUE="$DUE" PRIORITY="$PRIORITY" LABEL="$LABEL" PARENT="$PARENT" TITLE="$TITLE" python3 -c "
+import os
+from lib import tasksync as ts
+proj=os.environ['PROJECT'] or None
+due=os.environ['DUE'] or None
+pri=int(os.environ['PRIORITY']) if os.environ['PRIORITY'] else None
+lab=[os.environ['LABEL']] if os.environ['LABEL'] else None
+parent=os.environ['PARENT'] or None
+pid=None
+if parent:
+    ms=ts.find_by_prefix(parent)
+    if len(ms)!=1:
+        raise SystemExit(f'parent ambiguous/none: {len(ms)} matches for {parent!r}')
+    pid=ms[0]['id']
+t=ts.guarded(ts.add_task, os.environ['TITLE'], project=proj, due=due, priority=pri, labels=lab, parent_id=pid)
+print('added:', t.get('id'), '·', t.get('content'))
+"
+    ;;
+  list)
+    BUCKET="${2:-inbox}"
+    BUCKET="$BUCKET" python3 -c "
+import os
+from lib import tasksync as ts
+b=os.environ['BUCKET']
+rows=ts.cached_tasks(b)
+if not rows:
+    print(f'(no tasks in {b})')
+for t in sorted(rows, key=lambda x:(x.get('due') or '9999', x['content'].lower())):
+    due=f\"  due {t['due']}\" if t.get('due') else ''
+    proj=f\"  [{t['project']}]\" if t.get('project') else ''
+    print(f\"{t['id'][:8]}  p{t['priority']}  {t['content']}{proj}{due}\")
+"
+    ;;
+  done|reopen|delete)
+    OP="$1"; SEL="$2"
+    [ -z "$SEL" ] && { echo "usage: butler-task $OP <id-prefix|text>" >&2; exit 2; }
+    OP="$OP" SEL="$SEL" python3 -c "
+import os
+from lib import tasksync as ts
+op=os.environ['OP']; sel=os.environ['SEL']
+ms=ts.find_by_prefix(sel)
+if len(ms)==0:
+    raise SystemExit(f'no task matches {sel!r}')
+if len(ms)>1:
+    print('ambiguous — matches:')
+    for t in ms[:10]: print(f\"  {t['id'][:8]}  {t['content']}\")
+    raise SystemExit(2)
+t=ms[0]
+ts.guarded({'done':ts.complete,'reopen':ts.reopen,'delete':ts.delete}[op], t['id'])
+print(f\"{op}: {t['content']}\")
+"
+    ;;
+  move)
+    SEL="$2"; BUCKET="$3"
+    [ -z "$SEL" ] || [ -z "$BUCKET" ] && { echo "usage: butler-task move <id-prefix|text> <active|waiting|inbox>" >&2; exit 2; }
+    SEL="$SEL" BUCKET="$BUCKET" python3 -c "
+import os
+from lib import tasksync as ts
+ms=ts.find_by_prefix(os.environ['SEL'])
+if len(ms)!=1:
+    raise SystemExit(f'ambiguous/none: {len(ms)} matches')
+t=ms[0]
+ts.guarded(ts.move_bucket, t['id'], os.environ['BUCKET'])
+print(f\"moved to {os.environ['BUCKET']}: {t['content']}\")
+"
+    ;;
+  comment)
+    SEL="$2"; shift 2; TEXT="$*"
+    [ -z "$SEL" ] || [ -z "$TEXT" ] && { echo "usage: butler-task comment <id-prefix|text> 'note'" >&2; exit 2; }
+    SEL="$SEL" TEXT="$TEXT" python3 -c "
+import os
+from lib import tasksync as ts
+ms=ts.find_by_prefix(os.environ['SEL'])
+if len(ms)!=1:
+    raise SystemExit(f'ambiguous/none: {len(ms)} matches')
+t=ms[0]
+ts.guarded(ts.comment, t['id'], os.environ['TEXT'])
+print(f\"commented on: {t['content']}\")
+"
+    ;;
+  review)
+    python3 -m lib.tasksync review
+    ;;
+  ""|-h|--help)
+    head -19 "$0" | tail -18 | sed 's/^# \?//'
+    ;;
+  *)
+    echo "unknown subcommand: $1 (use add|list|done|reopen|move|comment|delete|review)" >&2
+    exit 2 ;;
+esac

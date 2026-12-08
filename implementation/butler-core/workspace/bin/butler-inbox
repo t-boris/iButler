@@ -1,0 +1,103 @@
+#!/bin/zsh
+# butler-inbox — unified incoming-message buffer for the 2×/day classifier.
+#
+# Feeders write with `add`; the classifier reads `pending`, then `mark-processed`.
+# Buffer is workspace-local (state/inbox/buffer.jsonl), NON-vault, pruned after use.
+#
+# Usage:
+#   butler-inbox add --platform telegram|whatsapp --source <chat_id> --text "..." \
+#       [--title "<chat title>"] [--sender "<name>"] [--ts <iso|epoch>] \
+#       [--msg-id <id>] [--link <url>]
+#   butler-inbox pending [--json]          (unprocessed, ≤3 days, oldest first)
+#   butler-inbox mark-processed --keys k1,k2,...
+#   butler-inbox status
+#   butler-inbox prune [--keep-days N]     (drop processed older than N days; default 7)
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+cd "$WORKSPACE"
+
+cmd="$1"; shift 2>/dev/null || true
+
+case "$cmd" in
+  add)
+    PLATFORM=""; SOURCE=""; TEXT=""; TITLE=""; SENDER=""; TS=""; MSGID=""; LINK=""; FROMSELF=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --platform)  PLATFORM="$2"; shift 2 ;;
+        --source)    SOURCE="$2";   shift 2 ;;
+        --text)      TEXT="$2";     shift 2 ;;
+        --title)     TITLE="$2";    shift 2 ;;
+        --sender)    SENDER="$2";   shift 2 ;;
+        --ts)        TS="$2";       shift 2 ;;
+        --msg-id)    MSGID="$2";    shift 2 ;;
+        --link)      LINK="$2";     shift 2 ;;
+        --from-self) FROMSELF="1";  shift ;;   # Boris sent it (outgoing)
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$PLATFORM" ] || [ -z "$SOURCE" ] || [ -z "$TEXT" ] && { echo "usage: butler-inbox add --platform telegram|whatsapp --source <id> --text \"...\" [--title ..] [--sender ..] [--ts ..] [--msg-id ..] [--link ..] [--from-self]" >&2; exit 2; }
+    PLATFORM="$PLATFORM" SOURCE="$SOURCE" TEXT="$TEXT" TITLE="$TITLE" SENDER="$SENDER" TS="$TS" MSGID="$MSGID" LINK="$LINK" FROMSELF="$FROMSELF" python3 -c "
+import os
+from lib import inbox
+added = inbox.buffer_message(
+    os.environ['PLATFORM'], os.environ['SOURCE'], os.environ['TEXT'],
+    source_title=os.environ.get('TITLE',''), sender=os.environ.get('SENDER',''),
+    ts=os.environ.get('TS') or None, msg_id=os.environ.get('MSGID') or None,
+    link=os.environ.get('LINK',''), from_self=bool(os.environ.get('FROMSELF')))
+print('buffered' if added else 'skipped (dup/empty/too-old)')
+"
+    ;;
+
+  pending)
+    if [ "$1" = "--json" ]; then
+      python3 -c "import json; from lib import inbox; print(json.dumps(inbox.pending(), indent=2, ensure_ascii=False))"
+    else
+      python3 -c "
+from lib import inbox
+p = inbox.pending()
+if not p:
+    print('(inbox empty)')
+else:
+    for r in p:
+        print(f\"{r['ts'][:16]}  [{r['platform']}] {r.get('source_title') or r['source_id']} — {r['text'][:80]}\")
+    print(f'\n{len(p)} pending')
+"
+    fi
+    ;;
+
+  mark-processed)
+    KEYS=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --keys) KEYS="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$KEYS" ] && { echo "usage: butler-inbox mark-processed --keys k1,k2,..." >&2; exit 2; }
+    KEYS="$KEYS" python3 -c "
+import os
+from lib import inbox
+keys = [k for k in os.environ['KEYS'].split(',') if k.strip()]
+n = inbox.mark_processed(keys)
+print(f'marked {n} processed')
+"
+    ;;
+
+  status)
+    python3 -c "import json; from lib import inbox; print(json.dumps(inbox.status(), indent=2, ensure_ascii=False))"
+    ;;
+
+  prune)
+    KEEP="7"
+    [ "$1" = "--keep-days" ] && KEEP="$2"
+    KEEP="$KEEP" python3 -c "import os; from lib import inbox; print('pruned', inbox.prune(int(os.environ['KEEP'])), 'old processed messages')"
+    ;;
+
+  ""|-h|--help)
+    sed -n '2,18p' "$0" | sed 's/^# \?//'
+    ;;
+  *)
+    echo "unknown subcommand: $cmd (use add|pending|mark-processed|status|prune)" >&2; exit 2 ;;
+esac

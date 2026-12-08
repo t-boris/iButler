@@ -1,0 +1,185 @@
+#!/opt/miniconda3/bin/python3
+"""tg-userbot — Telegram MTProto user-client that ingests ONLY allowlisted sources.
+
+Phase 1: forwards allowlisted news-channel posts to lib.ingest → research.capture.
+Reads creds + session from ~/.openclaw/secrets/tg-userbot.env (mode 600):
+    API_ID=...
+    API_HASH=...
+    SESSION=<StringSession>      (produced by tg-userbot-login)
+
+Modes:
+    tg-userbot              run the ingest loop (processes allowlisted sources only)
+    tg-userbot --discover   print id+title of every incoming chat (to find ids to
+                            allowlist); does NOT store message content — privacy.
+
+Pinned interpreter: /opt/miniconda3/bin/python3 (has telethon + pyyaml + lib).
+"""
+import asyncio
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
+SECRETS = Path.home() / ".openclaw" / "secrets" / "tg-userbot.env"
+REFRESH_EVERY_S = 24 * 3600  # daily channel auto-add
+sys.path.insert(0, str(WORKSPACE))
+
+
+def _notify_silent(msg: str) -> None:
+    try:
+        subprocess.run([str(WORKSPACE / "bin" / "butler-notify"), msg],
+                       timeout=15, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def load_secrets() -> dict:
+    if not SECRETS.exists():
+        sys.exit(f"tg-userbot: secrets file missing: {SECRETS}\nRun: tg-userbot-login")
+    env = {}
+    for line in SECRETS.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        env[k.strip()] = v.strip()
+    for k in ("API_ID", "API_HASH", "SESSION"):
+        if not env.get(k):
+            sys.exit(f"tg-userbot: {k} missing/empty in {SECRETS} — run tg-userbot-login")
+    return env
+
+
+async def _refresh_channels(client, ingest) -> None:
+    """Daily: scan broadcast channels and auto-add newly-relevant ones as news.
+    Runs once at startup, then every 24h. Notifies Boris (silent) on additions."""
+    while True:
+        try:
+            added = []
+            async for d in client.iter_dialogs():
+                e = d.entity
+                if getattr(e, "broadcast", False):
+                    if ingest.auto_add_channel(str(d.id), d.name or ""):
+                        added.append(d.name or str(d.id))
+            if added:
+                _notify_silent("📡 В news авто-добавлены каналы: " + ", ".join(added))
+                print("[refresh] added:", added, flush=True)
+        except Exception as e:  # never let refresh kill the service
+            print(f"[refresh err] {e}", file=sys.stderr, flush=True)
+        await asyncio.sleep(REFRESH_EVERY_S)
+
+
+async def amain(env: dict, discover: bool) -> None:
+    from telethon import TelegramClient, events
+    from telethon.sessions import StringSession
+    from lib import ingest, inbox
+
+    BLOCKLIST_FILE = str(WORKSPACE / "state" / "inbox" / "tg-blocklist.txt")
+
+    def _blocklist() -> set:
+        import os
+        if not os.path.exists(BLOCKLIST_FILE):
+            return set()
+        with open(BLOCKLIST_FILE) as f:
+            return {l.strip() for l in f if l.strip() and not l.startswith("#")}
+
+    client = TelegramClient(StringSession(env["SESSION"]), int(env["API_ID"]), env["API_HASH"])
+
+    async def _backfill(days: int = 3, per_dialog: int = 300) -> None:
+        """One-shot on startup: buffer the last `days` of messages from ALL dialogs
+        (minus blocklist) so the classifier has HISTORY, not only forward-captured
+        messages. Idempotent: inbox.buffer_message dedups by message key and drops
+        anything older than its 3-day window. Never crashes the service."""
+        import datetime as _dt
+        cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=days)
+        blocked = _blocklist()
+        total = 0
+        try:
+            async for d in client.iter_dialogs():
+                cid = str(d.id)
+                if cid in blocked:
+                    continue
+                title = d.name or cid
+                try:
+                    async for m in client.iter_messages(d.id, offset_date=cutoff,
+                                                         reverse=True, limit=per_dialog):
+                        text = m.message or ""
+                        if not text.strip():
+                            continue
+                        sender = ""
+                        try:
+                            s = await m.get_sender()
+                            sender = getattr(s, "first_name", None) or getattr(s, "username", None) or ""
+                        except Exception:
+                            pass
+                        ts = m.date.astimezone().isoformat() if m.date else None
+                        if inbox.buffer_message("telegram", cid, text, source_title=str(title),
+                                                sender=str(sender), ts=ts, msg_id=m.id,
+                                                from_self=bool(getattr(m, "out", False))):
+                            total += 1
+                except Exception as e:
+                    print(f"[backfill err {cid}] {e}", file=sys.stderr, flush=True)
+            print(f"[backfill] buffered {total} messages from last {days}d", flush=True)
+        except Exception as e:
+            print(f"[backfill fatal] {e}", file=sys.stderr, flush=True)
+
+    @client.on(events.NewMessage)
+    async def on_message(event):
+        try:
+            chat = await event.get_chat()
+            chat_id = str(event.chat_id)
+            title = getattr(chat, "title", None) or getattr(chat, "username", None) or chat_id
+            if discover:
+                # Privacy: print id + title only, never the message body.
+                print(f"{chat_id}\t{title}", flush=True)
+                return
+            text = event.raw_text or ""
+            link = ""
+            uname = getattr(chat, "username", None)
+            if uname:
+                link = f"https://t.me/{uname}/{event.id}"
+            # Phase 3 (Boris 2026-05-30): buffer EVERY incoming message (ALL dialogs,
+            # minus the blocklist) for the 2×/day inbox classifier.
+            if text.strip() and chat_id not in _blocklist():
+                sender = ""
+                try:
+                    s = await event.get_sender()
+                    sender = getattr(s, "first_name", None) or getattr(s, "username", None) or ""
+                except Exception:
+                    pass
+                try:
+                    ts = event.date.astimezone().isoformat() if getattr(event, "date", None) else None
+                except Exception:
+                    ts = None
+                inbox.buffer_message("telegram", chat_id, text, source_title=str(title),
+                                     sender=str(sender), ts=ts, msg_id=event.id, link=link,
+                                     from_self=bool(getattr(event, "out", False)))
+            # Existing real-time routing for allowlisted sources (news→research, project buffer).
+            result = ingest.handle_message(chat_id, text, title=str(title), link=link)
+            if result.get("action") == "captured":
+                print(f"[captured] {result['slug']} :: {result['topic']}", flush=True)
+        except Exception as e:  # never let one message kill the loop
+            print(f"[err] {e}", file=sys.stderr, flush=True)
+
+    await client.connect()
+    if not await client.is_user_authorized():
+        sys.exit("tg-userbot: session not authorized — run tg-userbot-login")
+    me = await client.get_me()
+    mode = "DISCOVER (ids only)" if discover else "ingest: buffer ALL dialogs → inbox + allowlisted news/project"
+    print(f"tg-userbot up as {getattr(me,'username',None) or me.id} — mode: {mode}", flush=True)
+    if not discover:
+        asyncio.create_task(_refresh_channels(client, ingest))
+        asyncio.create_task(_backfill())   # one-shot 3-day history backfill → inbox
+    await client.run_until_disconnected()
+
+
+def main() -> int:
+    env = load_secrets()
+    discover = "--discover" in sys.argv
+    asyncio.run(amain(env, discover))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

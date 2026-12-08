@@ -18,6 +18,7 @@ source, README files and verification records to assess the implemented behavior
 
 | Guide | Covers |
 | --- | --- |
+| [Production Deployment](DEPLOYMENT.md) | Four canonical deploy commands, ownership manifest, rollout order, read-only drift and recovery |
 | [Butler Core](../implementation/butler-core/README.md) | Installation, daemon, CLI, modules, tests and build |
 | [Ambient Awareness](../implementation/ambient-awareness/README.md) | Native macOS experience, sensing, local models, permissions and MCP |
 | [News Video](../implementation/news-video/README.md) | Episode validation, speech, rendering and publication |

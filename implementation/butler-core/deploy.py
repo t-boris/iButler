@@ -1,10 +1,15 @@
-"""Install the butler-core runtime and its launch agent, then confirm the running version.
+"""Legacy installer helpers for butler-core (superseded for production by ``implementation/deploy/bin/deploy-butler-core``).
+
+Canonical production deployment, status, and read-only drift checks use:
+``implementation/deploy/bin/deploy-butler-core`` (see ``docs/DEPLOYMENT.md``).
 
 The runtime lives in ~/.openclaw/tools/butler-core, state in ~/.local/share/butler-core.
 On the first installation the initial ConfigVersion (DEC-050) is generated from
 the live gateway allowlists and activated once by the daemon (bootstrap). An
-existing state keeps its active configuration; a regenerated one is written
-next to it for an explicit ``butler-core admin activate``. Identifiers are never
+existing state keeps its active configuration; a regenerated policy config is
+staged as ``config-generated.json`` ONLY and NEVER auto-activated — activating a
+new policy configuration is a separate explicit owner action via
+``butler-core admin activate`` (DEC-002 / REQ-002). Identifiers are never
 printed. This script never restarts the shared gateway and never sends messages.
 """
 from __future__ import annotations
@@ -539,8 +544,8 @@ def main():
     activation = None
     if not args.no_restart:
         stop_agent()
-        if config_path.name == "config-generated.json":
-            activation = activate_offline(config_path)
+        # Policy configuration activation is a separate explicit owner action (DEC-002 / REQ-002);
+        # config-generated.json is staged on disk only and never auto-activated during deployment.
         imported = import_failed_queue()
         launch_agent()
         doctor = wait_for_daemon()

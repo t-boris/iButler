@@ -1,0 +1,30 @@
+{
+  "schema_version": "news-video-edition/v1",
+  "edition_id": "butler",
+  "persona": "butler",
+  "default_profile": "butler-daily",
+  "branding": {
+    "badge": "AI BUTLER"
+  },
+  "notify_label": "Butler News",
+  "timezone": "America/Chicago",
+  "paths": {
+    "runs_root": "runs/news-video",
+    "motion_cache_dir": "assets/motion-cache"
+  },
+  "tts": {
+    "default_provider": "openai",
+    "default_voice": "cedar",
+    "allowed_providers": ["edge", "macos", "openai", "none"],
+    "tempo": 1.3,
+    "rate": 175
+  },
+  "output_routing": {
+    "channel": "youtube",
+    "telegram_delivery": true,
+    "youtube_privacy": "public",
+    "youtube_credentials_rel": "credentials/youtube",
+    "youtube_destination_rel": "state/youtube-destination.json",
+    "youtube_tags": ["AI Butler", "news"]
+  }
+}

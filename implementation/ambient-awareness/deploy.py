@@ -1,5 +1,9 @@
-"""Install a private local runtime and a disabled-by-default launch agent.
+"""DEPRECATED for production releases: use ``implementation/deploy/bin/deploy-ambient-awareness`` instead.
 
+See ``docs/DEPLOYMENT.md`` for the canonical four-command production deployment workflow,
+commit selection, owner authorization, and read-only drift verification.
+
+Original legacy installer for a private local runtime and disabled-by-default launch agent.
 Deployment is explicit. This script never enrolls, enables observation, sends a
 message, restarts the shared gateway, or changes another agent's configuration.
 """

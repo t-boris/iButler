@@ -4,7 +4,6 @@ The installed module is copied with its workspace path pointed at a temporary
 directory, so the private store is created there; Mail.app and the local model
 are replaced by functions. No AppleScript runs and nothing is sent.
 """
-from support import require_files
 import importlib.util
 import shutil
 import sys
@@ -13,15 +12,19 @@ import time
 import unittest
 from pathlib import Path
 
-from test_dispatch import substitute
+from support import TRACKED_WORKSPACE, assert_tracked_files
+from test_dispatch import substitute_any
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
+WORKSPACE_ORIGINS = (
+    'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+    'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+)
 
 
 def load_module(root):
-    require_files(INSTALLED / "lib/mail.py")
-    source = substitute((INSTALLED / "lib/mail.py").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                        f'WORKSPACE = Path("{root}")')
+    assert_tracked_files(TRACKED_WORKSPACE / "lib/mail.py")
+    source = substitute_any((TRACKED_WORKSPACE / "lib/mail.py").read_text(), WORKSPACE_ORIGINS,
+                            f'WORKSPACE = Path("{root}")')
     path = root / "mail_under_test.py"
     path.write_text(source)
     spec = importlib.util.spec_from_file_location("mail_under_test", path)
@@ -204,9 +207,9 @@ class MailLibraryTest(unittest.TestCase):
 class MailSandboxProxyTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="butler-mail-sb-"))
-        require_files(INSTALLED / "lib/mail.py")
-        source = substitute((INSTALLED / "lib/mail.py").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                            f'WORKSPACE = Path("{self.root}")')
+        assert_tracked_files(TRACKED_WORKSPACE / "lib/mail.py")
+        source = substitute_any((TRACKED_WORKSPACE / "lib/mail.py").read_text(), WORKSPACE_ORIGINS,
+                                f'WORKSPACE = Path("{self.root}")')
         path = self.root / "mail_sandbox_test.py"
         path.write_text(source)
         spec = importlib.util.spec_from_file_location("mail_sandbox_test", path)

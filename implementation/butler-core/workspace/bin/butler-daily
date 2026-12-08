@@ -1,0 +1,17 @@
+#!/bin/zsh
+# butler-daily — create/view today's daily note, append events.
+# Usage:
+#   butler-daily ensure                       (create if missing, print path)
+#   butler-daily read                         (print today's note)
+#   butler-daily append "made a decision"     (default section: Events)
+#   butler-daily append --section Decisions "we picked nvm"
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+case "$1" in
+  ensure)  PYTHONPATH="$WORKSPACE" python3 -m lib.daily ensure ;;
+  read)    PYTHONPATH="$WORKSPACE" python3 -m lib.daily read ;;
+  append)  shift; PYTHONPATH="$WORKSPACE" python3 -m lib.daily append "$@" ;;
+  ""|-h|--help) head -7 "$0" | tail -6 | sed 's/^# \?//' ;;
+  *)       echo "unknown subcommand: $1 (use ensure|read|append)" >&2; exit 2 ;;
+esac

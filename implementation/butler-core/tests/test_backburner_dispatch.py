@@ -10,14 +10,16 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
-import test_dispatch
-from test_dispatch import INSTALLED, PYTHON, fake_workspace, substitute, wait_for
+from support import TRACKED_WORKSPACE
+from test_dispatch import fake_workspace, make_private_home, substitute, wait_for
 from test_runtime import short_dir
 
-SOURCE = Path(os.environ.get("BUTLER_DISPATCH_UNDER_TEST") or INSTALLED)
+PYTHON = Path(sys.executable)
+SOURCE = Path(os.environ.get("BUTLER_DISPATCH_UNDER_TEST") or TRACKED_WORKSPACE)
 TOOLS = "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch"
 
 RECORDING_BACKEND = """#!/bin/sh
@@ -30,15 +32,13 @@ printf '%s\\0' "$*" >> '{root}/{name}.log'
 """
 
 
-@unittest.skipUnless((SOURCE / "lib/dispatch.py").is_file() and PYTHON.exists(), "Butler workspace not installed")
 class BackburnerRouteCase(unittest.TestCase):
     def setUp(self):
         self.root = short_dir()
-        installed = test_dispatch.INSTALLED
-        test_dispatch.INSTALLED = SOURCE
-        self.addCleanup(setattr, test_dispatch, "INSTALLED", installed)
-        self.ws = fake_workspace(self.root)
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.private_home = make_private_home()
+        self.addCleanup(shutil.rmtree, self.private_home, ignore_errors=True)
+        self.ws = fake_workspace(self.root, source=SOURCE)
         (self.ws / "fake-backend").write_text(RECORDING_BACKEND.format(root=self.ws))
         (self.ws / "bin").mkdir()
         for name, path in (("notify", self.ws / "bin/butler-notify"), ("wake", self.ws / "bin/openclaw-recorder")):
@@ -51,7 +51,7 @@ class BackburnerRouteCase(unittest.TestCase):
 
     def python(self, code):
         return subprocess.run([str(PYTHON), "-c", code], cwd=self.ws, capture_output=True, text=True, timeout=60,
-                              env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "PYTHONPATH": str(self.ws)})
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(self.private_home), "PYTHONPATH": str(self.ws)})
 
     def build(self, backend, model, prompt, task_kind, streaming=False):
         code = ("import json; from lib import dispatch; "
@@ -71,7 +71,7 @@ class BackburnerRouteCase(unittest.TestCase):
     def start(self, kind, dispatch_id):
         done = subprocess.run([str(PYTHON), "-m", "lib.dispatch", "start", kind, "--project", str(self.project),
                                "--prompt", "DO THE WORK", "--id", dispatch_id], cwd=self.ws, capture_output=True,
-                              text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()),
+                              text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": str(self.private_home),
                                                           "PYTHONPATH": str(self.ws)})
         self.assertEqual(done.returncode, 0, done.stderr)
         directory = self.ws / "state/dispatches" / dispatch_id
@@ -173,14 +173,15 @@ class BackburnerRunTest(BackburnerRouteCase):
         self.assertIn("--restricted", argv)
         status = json.loads(subprocess.run([str(PYTHON), "-m", "lib.dispatch", "status", "20261027-010000-aaaaaa",
                                             "--json"], cwd=self.ws, capture_output=True, text=True,
-                                           env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(self.ws)}).stdout)
+                                           env={"PATH": "/usr/bin:/bin", "HOME": str(self.private_home),
+                                                "PYTHONPATH": str(self.ws)}).stdout)
         self.assertEqual(status["status"], "done")
 
     def test_background_start_on_the_wrong_backend_is_refused_before_any_job_exists(self):
         done = subprocess.run([str(PYTHON), "-m", "lib.dispatch", "start", "backburner", "--project", str(self.project),
                                "--prompt", "DO THE WORK", "--backend", "codex", "--id", "20261027-010002-cccccc"],
                               cwd=self.ws, capture_output=True, text=True, timeout=60,
-                              env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "PYTHONPATH": str(self.ws)})
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(self.private_home), "PYTHONPATH": str(self.ws)})
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn("confined", done.stderr)
         self.assertFalse((self.ws / "state/dispatches/20261027-010002-cccccc").exists())

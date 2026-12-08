@@ -1,0 +1,154 @@
+#!/bin/zsh
+# butler-ingest — manage the message-ingest allowlist (Telegram/WhatsApp sources).
+#
+# Only sources added here are ever processed by the userbot. Everything else is ignored.
+#
+# Usage:
+#   butler-ingest map <id> news [--title "AI News channel"]
+#   butler-ingest map <id> project:VIVA [--title "VIVA team chat"]
+#   butler-ingest list
+#   butler-ingest remove <id>
+#   butler-ingest status
+#   butler-ingest test-filter "<some post text>"     # dry-run the news pre-filter
+#
+# <id> is the Telegram channel/chat id (e.g. -1001234567890) or WhatsApp jid.
+# Find ids by running the userbot in discovery mode, or `butler-ingest status`
+# after messages arrive (logged to logs/ingest.jsonl).
+
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+cd "$WORKSPACE"
+
+cmd="$1"; shift 2>/dev/null || true
+
+case "$cmd" in
+  map)
+    ID="$1"; ROLE="$2"; shift 2 2>/dev/null || true
+    TITLE=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --title) TITLE="$2"; shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$ID" ] || [ -z "$ROLE" ] && { echo "usage: butler-ingest map <id> news|project:<name> [--title ...]" >&2; exit 2; }
+    ID="$ID" ROLE="$ROLE" TITLE="$TITLE" python3 -c "
+import os, json, dataclasses
+from lib import ingest
+s = ingest.add_source(os.environ['ID'], os.environ['ROLE'], title=os.environ['TITLE'])
+print(json.dumps(dataclasses.asdict(s), indent=2, ensure_ascii=False))
+"
+    ;;
+
+  list)
+    python3 -c "
+from lib import ingest
+srcs = ingest.load_sources()
+if not srcs:
+    print('(allowlist empty — nothing is ingested)')
+else:
+    for s in srcs:
+        role = 'news' if s.kind=='news' else f'project:{s.project}'
+        print(f'{s.id}\t{role}\t{s.platform}\t{s.title}')
+"
+    ;;
+
+  remove)
+    ID="$1"
+    [ -z "$ID" ] && { echo "usage: butler-ingest remove <id>" >&2; exit 2; }
+    ID="$ID" python3 -c "
+import os
+from lib import ingest
+print('removed' if ingest.remove_source(os.environ['ID']) else 'not found')
+"
+    ;;
+
+  status)
+    python3 -c "
+import os
+from pathlib import Path
+from lib import ingest
+srcs = ingest.load_sources()
+news = sum(1 for s in srcs if s.kind=='news'); proj = sum(1 for s in srcs if s.kind=='project')
+print(f'allowlist: {len(srcs)} sources ({news} news, {proj} project)')
+sec = Path.home()/'.openclaw'/'secrets'/'tg-userbot.env'
+print('tg secrets file:', 'present' if sec.exists() else 'MISSING (run tg-userbot-login)')
+if sec.exists():
+    body = sec.read_text()
+    for k in ('API_ID','API_HASH','SESSION'):
+        print(f'  {k}:', 'set' if (k+'=' in body and not body.split(k+'=',1)[1].lstrip().startswith(chr(10))) else 'empty')
+log = ingest.INGEST_LOG
+print('ingest log:', f'{sum(1 for _ in open(log))} events' if log.exists() else 'none yet')
+"
+    ;;
+
+  test-filter)
+    TEXT="$*"
+    [ -z "$TEXT" ] && { echo "usage: butler-ingest test-filter \"<post text>\"" >&2; exit 2; }
+    TEXT="$TEXT" python3 -c "
+import os
+from lib import ingest
+worthy, matched = ingest.is_research_worthy(os.environ['TEXT'])
+print('research-worthy:', worthy)
+print('matched terms  :', matched)
+print('extracted topic:', ingest.extract_topic(os.environ['TEXT']))
+"
+    ;;
+
+  buffers)
+    # project chats with un-digested buffered messages
+    python3 -c "
+import json
+from lib import ingest
+b = ingest.pending_project_buffers()
+if '--json' in '$*'.split():
+    print(json.dumps(b, ensure_ascii=False, indent=2))
+elif not b:
+    print('(no buffered project messages)')
+else:
+    for x in b:
+        print(f\"{x['chat_id']}\t{x['project']}\t{x['count']} msgs\t{x['title']}\")
+"
+    ;;
+
+  buffer-read)
+    CHAT="$1"
+    [ -z "$CHAT" ] && { echo "usage: butler-ingest buffer-read <chat_id>" >&2; exit 2; }
+    CHAT="$CHAT" python3 -c "
+import os, json
+from lib import ingest
+print(json.dumps(ingest.read_project_buffer(os.environ['CHAT']), ensure_ascii=False, indent=2))
+"
+    ;;
+
+  digest-save)
+    PROJECT=""; CHAT=""; FROM=""; TITLE=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --project) PROJECT="$2"; shift 2 ;;
+        --chat)    CHAT="$2";    shift 2 ;;
+        --from)    FROM="$2";    shift 2 ;;
+        --title)   TITLE="$2";   shift 2 ;;
+        *) echo "unknown flag: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ -z "$PROJECT" ] || [ -z "$CHAT" ] || [ -z "$FROM" ] && { echo "usage: butler-ingest digest-save --project <name> --chat <id> --from <digest.md> [--title ...]" >&2; exit 2; }
+    [ -f "$FROM" ] || { echo "digest file not found: $FROM" >&2; exit 1; }
+    PROJECT="$PROJECT" CHAT="$CHAT" FROM="$FROM" TITLE="$TITLE" python3 -c "
+import os
+from lib import ingest
+body = open(os.environ['FROM'], encoding='utf-8').read()
+rel = ingest.save_project_digest(os.environ['PROJECT'], body, chat_title=os.environ['TITLE'])
+n = ingest.clear_project_buffer(os.environ['CHAT'])
+print(rel)
+print(f'(cleared {n} buffered messages)')
+"
+    ;;
+
+  ""|-h|--help)
+    sed -n '2,18p' "$0" | sed 's/^# \?//'
+    ;;
+  *)
+    echo "unknown subcommand: $cmd (use map|list|remove|status|test-filter|buffers|buffer-read|digest-save)" >&2; exit 2 ;;
+esac

@@ -1,0 +1,41 @@
+#!/opt/miniconda3/bin/python
+"""Collect the evidence pack for Boris's AI Butler News episode."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"
+LOCAL_ROOT = Path(__file__).resolve().parents[1]
+for root in (LOCAL_ROOT, WORKSPACE):
+    if (root / "lib" / "news_sources.py").is_file():
+        sys.path.insert(0, str(root))
+        break
+
+from lib import news_sources  # noqa: E402
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="butler-news-collect")
+    parser.add_argument("--slot", choices=("morning", "evening"), required=True)
+    parser.add_argument("--summary", action="store_true")
+    args = parser.parse_args()
+    pack = news_sources.collect(args.slot)
+    if args.summary:
+        print(json.dumps(
+            {
+                "evidence_path": pack["evidence_path"],
+                "sections": {s: {n: len(v) for n, v in feeds.items()} for s, feeds in pack["sections"].items()},
+                "adaptive_extras": {n: len(v) for n, v in pack.get("adaptive_extras", {}).items()},
+                "feed_errors": pack.get("feed_errors", {}),
+                "adaptive_promoted": pack.get("adaptive", {}).get("promoted_now", []),
+            }, indent=2, ensure_ascii=False))
+    else:
+        print(json.dumps(pack, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

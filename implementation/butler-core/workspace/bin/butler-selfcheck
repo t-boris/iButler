@@ -1,0 +1,13 @@
+#!/bin/zsh
+# butler-selfcheck — diagnostic; the agent runs this on session start.
+# Writes state/HEALTH.json and prints findings.
+# Exits non-zero if any FAIL.
+#
+# Usage:
+#   butler-selfcheck         # pretty output + write HEALTH.json
+#   butler-selfcheck json    # JSON to stdout, write HEALTH.json
+#   butler-selfcheck write   # just write HEALTH.json silently
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+export PYTHONPATH="$WORKSPACE"
+python3 -m lib.health "${1:-check}"

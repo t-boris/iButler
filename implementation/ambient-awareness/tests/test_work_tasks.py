@@ -9,7 +9,6 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from butler_ambient.components import WORKSPACE
 from butler_ambient.work_tasks import WorkTasks
 from butler_ambient import processes, work_tasks
 from butler_ambient.service import Service
@@ -17,20 +16,22 @@ from butler_ambient.store import Store
 from butler_ambient.policy import Evidence
 from unittest.mock import Mock
 
+TRACKED_DISPATCH = Path(__file__).resolve().parents[2] / 'butler-core' / 'workspace' / 'lib' / 'dispatch.py'
 
-@unittest.skipUnless((WORKSPACE/'lib/dispatch.py').is_file(),'existing local Butler dispatcher required')
+
 class WorkTests(unittest.TestCase):
     def setUp(self):
+        self.assertTrue(TRACKED_DISPATCH.is_file(), f'tracked Butler dispatcher missing: {TRACKED_DISPATCH}')
         self.temp=tempfile.TemporaryDirectory(); self.root=Path(self.temp.name).resolve()
         self.workspace=self.root/'workspace'; (self.workspace/'lib').mkdir(parents=True)
         (self.workspace/'lib/__init__.py').touch()
         self.project=self.root/'projects/Demo'; self.project.mkdir(parents=True)
-        source=(WORKSPACE/'lib/dispatch.py').read_text()
+        source=TRACKED_DISPATCH.read_text()
         # Only test dependencies/roots/command are substituted. The actual monitor
         # and its notification sites run unchanged; no owner project or CLI runs.
-        source=source.replace(str(WORKSPACE),str(self.workspace))
-        source=source.replace('WORKSPACE  = Path.home() / ".openclaw" / "workspace-butler"',
-                              f'WORKSPACE  = Path({str(self.workspace)!r})')
+        marker='WORKSPACE  = Path.home() / ".openclaw" / "workspace-butler"'
+        self.assertEqual(source.count(marker), 1, f'dispatcher changed shape near {marker!r}')
+        source=source.replace(marker, f'WORKSPACE  = Path({str(self.workspace)!r})')
         source+='\nALLOWED_PROJECT_ROOTS = '+repr([str(self.project.parent)])+'\n'
         source+='''
 def _build_command(backend, model, prompt, *, streaming):

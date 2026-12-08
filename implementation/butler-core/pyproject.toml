@@ -21,4 +21,4 @@ butler-core = "butler_core.cli:main"
 include = ["butler_core*"]
 
 [tool.setuptools.package-data]
-butler_core = ["contracts/examples/v1/*.json"]
+butler_core = ["contracts/examples/v1/*.json", "_release.json"]

@@ -5,7 +5,7 @@ WORKSPACE and the vault path are pointed at temporary folders, so nothing here c
 log, snapshots or butler-core (L-2026-10-26-2). A canary at module level proves the real audit log and vault
 were not touched. `BUTLER_BACKBURNER_UNDER_TEST` points the tests at a mutant copy of the library.
 """
-from support import require_files
+from support import TRACKED_WORKSPACE, assert_tracked_files
 import contextlib
 import datetime as dt
 import importlib
@@ -26,13 +26,11 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from test_dispatch import substitute
+from test_dispatch import substitute, substitute_any
 from test_vault_workspace import FAKE_CLIENT
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
-SOURCE = Path(os.environ.get("BUTLER_BACKBURNER_UNDER_TEST") or Path(__file__).resolve().parents[1] / "workspace/lib/backburner.py")
-REAL_AUDIT = INSTALLED / "logs/obsidian-writes.jsonl"
-REAL_VAULT_BB = Path("/Users/boris/Documents/KnowledgeDB/Back Burner")
+SOURCE = Path(os.environ.get("BUTLER_BACKBURNER_UNDER_TEST") or TRACKED_WORKSPACE / "lib/backburner.py")
+REAL_VAULT_BB = Path.home() / "Documents/KnowledgeDB/Back Burner"
 CHICAGO = ZoneInfo("America/Chicago")
 NOW = dt.datetime(2026, 10, 28, 1, 0, tzinfo=CHICAGO)
 
@@ -48,23 +46,31 @@ class Client:
 '''
 
 
-def audit_lines():
-    return len(REAL_AUDIT.read_text().splitlines()) if REAL_AUDIT.exists() else 0
+def _live_audit_stat():
+    path = Path.home() / ".openclaw" / "workspace-butler" / "logs" / "obsidian-writes.jsonl"
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def vault_listing():
-    return sorted(str(p) for p in REAL_VAULT_BB.rglob("*")) if REAL_VAULT_BB.exists() else None
+    try:
+        return sorted(str(p) for p in REAL_VAULT_BB.rglob("*")) if REAL_VAULT_BB.exists() else None
+    except OSError:
+        return None
 
 
 _CANARY = {}
 
 
 def setUpModule():
-    _CANARY.update(audit=audit_lines(), vault=vault_listing())
+    _CANARY.update(audit=_live_audit_stat(), vault=vault_listing())
 
 
 def tearDownModule():
-    assert audit_lines() == _CANARY["audit"], "a test wrote to the REAL vault audit log"
+    assert _live_audit_stat() == _CANARY["audit"], "a test wrote to the REAL vault audit log"
     assert vault_listing() == _CANARY["vault"], "a test touched the REAL Back Burner folder"
 
 
@@ -76,27 +82,34 @@ class Env:
     """A temporary workspace + vault with the real vault library and policy, and the library under test."""
 
     def __init__(self, core=False):
-        require_files(INSTALLED / "lib/vault.py", INSTALLED / "policies/write.yaml")
+        assert_tracked_files(TRACKED_WORKSPACE / "lib/vault.py", TRACKED_WORKSPACE / "policies/write.yaml", SOURCE)
         self.root = Path(tempfile.mkdtemp(prefix="bb-ws-")).resolve()
         self.ws = self.root / "ws"
         self.vault = self.root / "vault"
+        self.home = self.root / "home"
         (self.ws / "lib").mkdir(parents=True)
         (self.ws / "policies").mkdir()
         (self.ws / "state").mkdir()
         self.vault.mkdir()
+        self.home.mkdir()
         for folder in ("Daily Notes", "Research", "Knowledge"):
             (self.vault / folder).mkdir()
-        origin_legacy = 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")'
-        origin_home = 'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"'
-        vault_text = (INSTALLED / "lib/vault.py").read_text()
-        vault_origin = origin_home if origin_home in vault_text else origin_legacy
-        (self.ws / "lib/vault.py").write_text(substitute(vault_text, vault_origin, f'WORKSPACE = Path("{self.ws}")'))
-        source = substitute(SOURCE.read_text(), origin_home, f'WORKSPACE = Path("{self.ws}")')
+        workspace_origins = (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        )
+        vault_text = (TRACKED_WORKSPACE / "lib/vault.py").read_text()
+        (self.ws / "lib/vault.py").write_text(substitute_any(vault_text, workspace_origins, f'WORKSPACE = Path("{self.ws}")'))
+        source = substitute_any(SOURCE.read_text(), workspace_origins, f'WORKSPACE = Path("{self.ws}")')
         self.socket = self.root / "ambient.sock"                      # nothing listens here unless a test starts a server
         source = substitute(source, 'AMBIENT_SOCKET = Path.home() / ".local" / "share" / "butler-ambient" / "ambient.sock"',
                             f'AMBIENT_SOCKET = Path("{self.socket}")')
         (self.ws / "lib/backburner.py").write_text(source)
-        policy = substitute((INSTALLED / "policies/write.yaml").read_text(), "  path: /Users/boris/Documents/KnowledgeDB", f"  path: {self.vault}")
+        policy = substitute_any(
+            (TRACKED_WORKSPACE / "policies/write.yaml").read_text(),
+            ("  path: ~/Documents/KnowledgeDB", "  path: /Users/boris/Documents/KnowledgeDB"),
+            f"  path: {self.vault}",
+        )
         (self.ws / "policies/write.yaml").write_text(policy)
         (self.ws / "lib/__init__.py").write_text("")
         (self.ws / "lib/butler_core_client.py").write_text(FAKE_CLIENT if core else MINIMAL_CLIENT)
@@ -897,7 +910,7 @@ class CycleTest(Base):
 
     def test_the_cycle_process_never_waits_for_stdin(self):
         code = "import os; from lib import backburner as b; b._detach_stdin(); print(os.read(0, 10))"
-        done = subprocess.run([sys.executable, "-c", code], cwd=self.env.ws, env={"PYTHONPATH": str(self.env.ws), "PATH": os.environ["PATH"], "HOME": str(Path.home())},
+        done = subprocess.run([sys.executable, "-c", code], cwd=self.env.ws, env={"PYTHONPATH": str(self.env.ws), "PATH": os.environ["PATH"], "HOME": str(self.env.home)},
                               input=b"typed", capture_output=True, timeout=30)
         self.assertEqual(done.stdout.strip(), b"b''", done.stderr)
 

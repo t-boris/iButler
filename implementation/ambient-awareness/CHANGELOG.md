@@ -1,5 +1,12 @@
 # Changelog — butler-ambient
 
+## 0.13.0 — 2026-12-08 (Build-commit provenance, single deploy path & CI isolation)
+
+- `butler-versioned-workspace-and-single-deploy-path` (`REQ-002`, `REQ-003`, `DEC-002`, `DEC-004`):
+  - **Build-commit provenance (`butler_ambient/_build_info.py`, `service.py`, `build_app.py`, `Makefile`)**: embed startup-cached `_release.json` commit metadata in wheels built with `BUILD_COMMIT=<sha>`, expose `commit` in `Service.status()`, and stamp `ButlerGitCommit` into `Butler.app/Contents/Info.plist`.
+  - **Unified production deployment (`implementation/deploy/bin/deploy-ambient-awareness`, `docs/DEPLOYMENT.md`)**: fold ambient runtime/wheel/native-helper/UI/MCP deployment and read-only drift verification into the canonical commit-based deployment command while preserving `ButlerAwareness.app` TCC identity and refusing deployment mid-enrollment.
+  - **CI test isolation (`tests/test_work_tasks.py`)**: load `dispatch.py` from tracked `implementation/butler-core/workspace/lib/dispatch.py` without skipping when no live Butler workspace exists. Tests: `tests/test_build_info.py`, `tests/test_work_tasks.py`, `implementation/deploy/tests/`.
+
 ## 0.12.9 — 2026-12-08 (OpenClaw v2026.12.4 Node 24/26 runtime preference)
 
 - `openclaw-gateway-upgrade-with-a-patch-inventory`: update NVM discovery in `butler_ambient/runtime_config.py` and `butler_ambient/native/launcher.swift` to prefer Node `v24.16+` / `v26.1+` over `v22.*` for OpenClaw `v2026.12.4`, and place the resolved `node_bin` before `/opt/homebrew/bin` on `PATH` in `launcher.swift`. Tests: `tests/test_runtime_config.py`.

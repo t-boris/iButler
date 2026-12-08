@@ -1,18 +1,18 @@
-"""W5 compatibility: the installed ``news_video`` asks the core before narration leaves the machine.
+"""W5 compatibility: the tracked ``news_video`` asks the core before narration leaves the machine.
 
-The installed library is copied next to a stand-in core client and driven by the
-workspace interpreter. A refused or unreachable core stops an OpenAI-voiced episode; nothing is synthesized in these tests.
+The tracked repository library is copied next to a stand-in core client and driven by
+the test interpreter. A refused or unreachable core stops an OpenAI-voiced episode; nothing is synthesized in these tests.
 """
-from support import require_files
 import json
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
-from butler_core.adapters import butler as workspace_adapters
+from support import REPO_ROOT, assert_tracked_files
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
-PYTHON = workspace_adapters.WORKSPACE_PYTHON
+NEWS_VIDEO_LIB = REPO_ROOT / "implementation/news-video/lib/news_video.py"
+PYTHON = Path(sys.executable)
 
 FAKE_CLIENT = '''
 import json
@@ -38,11 +38,12 @@ EPISODE = {"episode_id": "daily-2026-10-24-morning", "title": "t", "scenes": [{"
 
 
 def harness(root, mode):
-    require_files(INSTALLED / "lib/news_video.py", PYTHON)
+    assert_tracked_files(NEWS_VIDEO_LIB)
     ws = root / "ws"
     (ws / "lib").mkdir(parents=True, exist_ok=True)
+    (root / "home").mkdir(parents=True, exist_ok=True)
     (ws / "lib/__init__.py").write_text("")
-    (ws / "lib/news_video.py").write_text((INSTALLED / "lib/news_video.py").read_text())
+    (ws / "lib/news_video.py").write_text(NEWS_VIDEO_LIB.read_text())
     (ws / "lib/butler_core_client.py").write_text(FAKE_CLIENT)
     (ws / "lib/mode").write_text(mode)
     (ws / "lib/calls.jsonl").write_text("")
@@ -50,10 +51,12 @@ def harness(root, mode):
 
 
 def authorize(ws, tts):
+    home = ws.parent / "home"
+    home.mkdir(parents=True, exist_ok=True)
     code = ("import json, sys\nfrom lib import news_video\n"
             f"print(json.dumps(news_video.authorize_narration_export({tts!r}, 'cedar', json.loads(sys.stdin.read()))))")
     done = subprocess.run([str(PYTHON), "-c", code], input=json.dumps(EPISODE), capture_output=True, text=True,
-                          env={"PYTHONPATH": str(ws), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}, cwd=ws, timeout=120)
+                          env={"PYTHONPATH": str(ws), "HOME": str(home), "PATH": "/usr/bin:/bin"}, cwd=ws, timeout=120)
     if done.returncode:
         raise AssertionError(done.stderr[-800:])
     calls = [json.loads(line) for line in (ws / "lib/calls.jsonl").read_text().splitlines() if line]

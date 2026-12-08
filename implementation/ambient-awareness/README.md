@@ -70,7 +70,7 @@ subsequent local analyses. Corrections apply to historical retrieval.
 | `mcp.py` | Derived-text RPC and provenance-verified owner image requests; no permission/preservation tools |
 | `native/screenshot.swift` | ScreenCaptureKit PNG capture directly to memory/stdout; separate permission-only mode |
 | `native/launcher.swift` | Stable macOS app identity for device access and local service lifecycle |
-| `deploy.py` | Private runtime, signed app, launch agent and Butler-scoped MCP installation |
+| `deploy.py` | Legacy installer helpers (superseded for production by `implementation/deploy/bin/deploy-ambient-awareness`) |
 
 ## Build and dependencies
 
@@ -110,10 +110,14 @@ and preserves the policy boundary.
 ## Local owner interface
 
 Deployment is authorized by DEC-007; live owner enrollment is authorized by
-DEC-008. `deploy.py` installs the built wheel, native helpers, a signed
-`ButlerAwareness.app`, and a private launch agent. Installation alone never
-enables collection or enrolls participants. Runtime state and deployment evidence
-are separate from the offline acceptance results.
+DEC-008. Production deployment, status inspection, and read-only drift verification use
+the canonical command `implementation/deploy/bin/deploy-ambient-awareness` documented in
+[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md). It deploys from an exact Git commit,
+installs both `butler_core` and `butler_ambient` wheels (`BUILD_COMMIT`), native Swift
+helpers, `ButlerAwareness.app` (preserving TCC identity when `launcher.swift` is unchanged),
+`~/Applications/Butler.app`, `mcporter.json`'s `butler-ambient` entry, and the LaunchAgents.
+Installation alone never enables collection or enrolls participants. Runtime state and
+deployment evidence are separate from the offline acceptance results.
 
 ```sh
 bin/butler-ambient --config /path/to/local-config.json doctor
@@ -362,4 +366,4 @@ Owner speech and detected-call transcripts expire 30 days after their capture st
 
 «Батлер, покажи, что было на встрече в 8 вечера» navigates locally to that day/time (America/Chicago); yesterday and ISO dates are supported. Navigation is intercepted before agent routing, including the panel’s dictated/typed route. Recordings APIs and transcript tables are absent from MCP. Legacy observation MCP responses expose coverage/status metadata only, with local facts withheld. Generated images and Display history inside Recordings keep its owner policy; local Display cards/history and controls are available without biometric checks. Disconnection clears the private recordings cache while retaining already rendered Display material.
 
-Versioning uses the package `__version__` as the wheel and app bundle version, with additive features advancing the minor version; this release is 0.12.0, paired with core 0.17.1. Run `python verify_attention.py` for the full local test/build gate, then `python release_attention.py` to deploy the exact verified wheels, native helpers and UI via the existing launch agents. The release script keeps private rollback copies and checks installed, running and bundle versions plus UI binary hashes.
+Versioning uses the package `__version__` as the wheel and app bundle version, with additive features advancing the minor version; this release is 0.12.0, paired with core 0.17.1. For production releases, use the canonical deployment commands documented in [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) (`implementation/deploy/bin/deploy-butler-core`, `implementation/deploy/bin/deploy-ambient-awareness`, `implementation/deploy/bin/deploy-shared-assets`, `implementation/deploy/bin/deploy-bamberg-edition`). Legacy `deploy.py` and `release_attention.py` are deprecated for production releases.

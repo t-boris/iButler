@@ -1,0 +1,6 @@
+[Вечерний новостной дайджест] Запусти news-воркер АСИНХРОННО (НЕ жди его — иначе codex-тёрн упрётся в idle-timeout) и сразу завершайся.
+1. BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start news --project {{HOME}}/.openclaw/workspace-butler --prompt "$(cat {{HOME}}/.openclaw/workspace-butler/state/news-digest-worker-prompt.txt)
+
+SLOT=evening — вечерний дайджест, фокус на том, что нового ПОСЛЕ утреннего."
+2. НЕ вызывай wait. Сразу пришли в Telegram одну строку: "🌙 Запустил вечерний news-дайджест" и заверши тёрн.
+По завершении воркера тебя разбудит wake (kind=news) — тогда прочитаешь его вывод и пришлёшь сводку.

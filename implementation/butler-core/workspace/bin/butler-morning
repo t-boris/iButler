@@ -1,0 +1,45 @@
+#!/bin/zsh
+# butler-morning — daily planning loop (spec section 14, sequence diagram).
+# Reads goals, tasks, project status, news; surfaces 1-3 recommended focus items.
+# Appends the recommendations to today's daily note under "Status notes" — but
+# DOES NOT execute them (proactivity is recommendation-first per safety.yaml).
+set -e
+WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace-butler}"
+PYTHONPATH="$WORKSPACE"
+export PYTHONPATH
+
+DATE=$(date +%Y-%m-%d)
+echo "=== Morning planning — $DATE ==="
+
+echo ""
+echo "--- 1. Ensure today's daily note exists ---"
+python3 -m lib.daily ensure
+
+echo ""
+echo "--- 2. Sync Todoist → mirror, then task review (due/overdue) ---"
+python3 -m lib.tasksync pull >/dev/null 2>&1 || echo "(sync skipped — Todoist unreachable; using last cache)"
+python3 -m lib.tasksync review
+
+echo ""
+echo "--- 3. Project health snapshot ---"
+python3 -m lib.github_status all 2>&1 || echo "(skipped — gh not configured or no projects)"
+
+echo ""
+echo "--- 4. Cost so far this week/month ---"
+python3 -m lib.cost totals 2>&1 || true
+
+echo ""
+echo "--- 5. Append plan stub to today's daily note ---"
+python3 -c "
+from lib import daily, tasksync
+buckets = tasksync.review()
+n_overdue = len(buckets['overdue'])
+n_today   = len(buckets['today'])
+n_soon    = len(buckets['soon'])
+summary = f'morning planning ran: {n_overdue} overdue, {n_today} due today, {n_soon} due in 3 days'
+daily.append_status(summary, source='butler-morning')
+print(summary)
+"
+echo ""
+echo "DONE. Recommendations are in today's daily note under '## Status notes'."
+echo "No actions were executed — confirm any before running them."

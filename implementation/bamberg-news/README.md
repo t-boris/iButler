@@ -66,19 +66,30 @@ OAuth client secret; neither belongs in this repository.
 1. Create `@BambergNews...bot` in BotFather. Put its token in
    `~/.openclaw/.env` as `BAMBERG_NEWS_BOT_TOKEN`. Do not put the token in an
    agent prompt or any Markdown file.
-2. Create `/Users/boris/.openclaw/workspace-bamberg-news/` and copy this
-   directory's `AGENTS.md`, `sources.json`, `bin/`, `lib/`, `state/` and
-   `skills/` into it. Also install the existing shared renderer at
-   `lib/news_video.py`; it is sourced from
-   `implementation/news-video/lib/news_video.py`.
+2. Deploy the shared renderer (`lib/news_video.py`) and episode schema first, then deploy
+   Bamberg's edition files (`edition.json`, `AGENTS.md`, `sources.json`, `bin/`, `lib/`,
+   `state/`, `skills/`) from the selected Git commit using the canonical production
+   deployment commands documented in [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md):
+
+   ```sh
+   implementation/deploy/bin/deploy-shared-assets deploy \
+     --commit <git-sha> --authorize "<owner-approval>"
+   implementation/deploy/bin/deploy-bamberg-edition deploy \
+     --commit <git-sha> --authorize "<owner-approval>"
+   ```
+
+   Never hand-copy workspace files or fork `lib/news_video.py`; `deploy-shared-assets` owns
+   both Butler and Bamberg copies of `news_video.py` from `implementation/news-video/lib/news_video.py`,
+   while `deploy-bamberg-edition` owns Bamberg edition settings, scripts, prompts, and the
+   two Bamberg OpenClaw cron prompts.
 3. Create a separate Google OAuth client for this publication (or deliberately
    reuse the existing client). Store `client_secret.json` only at:
-   `/Users/boris/.openclaw/workspace-bamberg-news/credentials/youtube/`.
+   `~/.openclaw/workspace-bamberg-news/credentials/youtube/`.
 4. Run the existing device-flow uploader with an isolated credential directory:
 
    ```sh
-   BUTLER_YOUTUBE_CREDENTIALS=/Users/boris/.openclaw/workspace-bamberg-news/credentials/youtube \
-     /Users/boris/.openclaw/workspace-butler/bin/butler-youtube auth
+   BUTLER_YOUTUBE_CREDENTIALS=~/.openclaw/workspace-bamberg-news/credentials/youtube \
+     ~/.openclaw/workspace-butler/bin/butler-youtube auth
    ```
 
    During the device-code flow, ensure the **Bamberg News** Brand Account is
@@ -105,21 +116,28 @@ OAuth client secret; neither belongs in this repository.
    openclaw gateway restart
    ```
 
-7. Add the schedules only after a successful render and `youtube-status` check:
+7. Add the schedules only once during initial host provisioning (after a successful render
+   and `youtube-status` check):
 
    ```sh
    openclaw cron add --agent bamberg-news --name bamberg-news-morning \
      --description "Bamberg factual news video at 05:00 Europe/Berlin" \
      --cron "0 5 * * *" --tz Europe/Berlin --exact --session isolated \
      --no-deliver --timeout-seconds 3600 \
-     --message "$(cat /Users/boris/.openclaw/workspace-bamberg-news/state/bamberg-news-morning-cron-prompt.txt)"
+     --message "$(cat ~/.openclaw/workspace-bamberg-news/state/bamberg-news-morning-cron-prompt.txt)"
 
    openclaw cron add --agent bamberg-news --name bamberg-news-evening \
      --description "Bamberg factual news video at 17:00 Europe/Berlin" \
      --cron "0 17 * * *" --tz Europe/Berlin --exact --session isolated \
      --no-deliver --timeout-seconds 3600 \
-     --message "$(cat /Users/boris/.openclaw/workspace-bamberg-news/state/bamberg-news-evening-cron-prompt.txt)"
+     --message "$(cat ~/.openclaw/workspace-bamberg-news/state/bamberg-news-evening-cron-prompt.txt)"
    ```
+
+   After initial creation, all updates to `bamberg-news-morning` and `bamberg-news-evening`
+   prompts and all Bamberg production updates go exclusively through
+   `implementation/deploy/bin/deploy-bamberg-edition` (and `deploy-shared-assets` when the
+   shared renderer or schema changes); see [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) for
+   rollout order, read-only `drift`, and recovery.
 
 These commands create external configuration and schedules. Do not run them
 until the target channel name/ID and OAuth account have been verified.

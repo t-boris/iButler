@@ -1,0 +1,6 @@
+[Утренний новостной дайджест] Запусти news-воркер АСИНХРОННО (НЕ жди — иначе codex idle-timeout) и сразу завершайся.
+1. BUTLER_CHAIN_DEPTH=0 ./bin/butler-dispatch start news --project {{HOME}}/.openclaw/workspace-butler --prompt "$(cat {{HOME}}/.openclaw/workspace-butler/state/news-digest-worker-prompt.txt)
+
+SLOT=morning — утренний дайджест, свежие новости за сутки."
+2. НЕ вызывай wait. Пришли одну строку: "☀️ Запустил утренний news-дайджест" и заверши тёрн.
+По wake (kind=news) прочитаешь вывод воркера и пришлёшь сводку.
