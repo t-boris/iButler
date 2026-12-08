@@ -1,6 +1,6 @@
-"""W2 compatibility: the installed Butler dispatcher and the ambient voice jobs as tracked core operations.
+"""W2 compatibility: the tracked Butler dispatcher and ambient voice jobs as tracked core operations.
 
-The harness copies the installed ``lib/dispatch.py`` into a temporary workspace
+The harness copies the tracked repository ``lib/dispatch.py`` into a temporary workspace
 and points only its binaries and roots elsewhere: the coding backends become a
 fake script, the gateway CLI becomes ``/usr/bin/true`` (no Telegram notice and
 no agent wake can leave the test), and the project roots become a temporary
@@ -21,13 +21,13 @@ from butler_core.adapters import butler as workspace_adapters
 from butler_core.operations import _contract
 from butler_core.server import Server
 from butler_core.service import Core
-from support import OWNER, CoreCase, base_config
+from support import OWNER, TRACKED_WORKSPACE, CoreCase, assert_tracked_files, base_config
 from test_runtime import short_dir
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
-PYTHON = workspace_adapters.WORKSPACE_PYTHON
+WORKSPACE_SOURCE = TRACKED_WORKSPACE
+PYTHON = Path(sys.executable)
 AMBIENT_SOURCE = Path(__file__).resolve().parents[2] / "ambient-awareness"
-AMBIENT_PYTHON = workspace_adapters.AMBIENT_PYTHON
+AMBIENT_PYTHON = Path(sys.executable)
 CLIENT = Path(__file__).resolve().parents[1] / "butler_core/client.py"
 
 FAKE_BACKEND = """#!/bin/sh
@@ -50,37 +50,53 @@ def substitute_any(text, olds, new):
     return text.replace(matches[0], new)
 
 
-def fake_workspace(root, dispatcher=None):
-    """``dispatcher``: a dispatch.py to run instead of the installed one (BUG-018 tests the repository copy)."""
+def make_private_home():
+    """Return an isolated temporary HOME with synthetic butler-core runtime.json."""
+    home = short_dir().resolve()
+    runtime_dir = home / ".local/share/butler-core"
+    runtime_dir.mkdir(parents=True)
+    (runtime_dir / "runtime.json").write_text(json.dumps({"schema": 1, "owner_telegram_id": "900001"}))
+    return home
+
+
+def fake_workspace(root, dispatcher=None, source=None):
+    """Copy the tracked repository dispatcher into a temporary workspace with fake backends."""
+    src = Path(source) if source is not None else WORKSPACE_SOURCE
+    dispatcher_path = Path(dispatcher) if dispatcher is not None else (src / "lib/dispatch.py")
+    cost_path = src / "lib/cost.py"
+    assert_tracked_files(dispatcher_path, cost_path)
     ws = (root / "ws").resolve()
     (ws / "lib").mkdir(parents=True)
     (ws / "projects/demo").mkdir(parents=True)
-    source = (dispatcher or INSTALLED / "lib/dispatch.py").read_text()
-    source = substitute_any(
-        source,
+    text = dispatcher_path.read_text()
+    text = substitute_any(
+        text,
         (
             'WORKSPACE  = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
             'WORKSPACE  = Path("/Users/boris/.openclaw/workspace-butler")',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
         ),
         f'WORKSPACE  = Path("{ws}")',
     )
-    source = substitute_any(
-        source,
+    text = substitute_any(
+        text,
         (
             'CLAUDE_BIN = str(Path.home() / ".local" / "bin" / "claude")',
             'CLAUDE_BIN = "/Users/boris/.local/bin/claude"',
         ),
         f'CLAUDE_BIN = "{ws}/fake-backend"',
     )
-    source = substitute(source, 'OPENCLAW_BIN = "/opt/homebrew/bin/openclaw"', 'OPENCLAW_BIN = "/usr/bin/true"')
-    source = substitute(source, "CODEX_BIN_CANDIDATES = [\n", f'CODEX_BIN_CANDIDATES = [\n    "{ws}/fake-backend",\n')
-    source = substitute(source, "ALLOWED_PROJECT_ROOTS = [\n", f'ALLOWED_PROJECT_ROOTS = [\n    "{ws}/projects",\n')
-    source = source.replace('    str(Path.home() / "Projects"),\n', '    "~/Projects",\n')
-    source = source.replace('    str(Path.home() / "github.com"),\n', '    "~/github.com",\n')
-    source = source.replace('    str(WORKSPACE),\n', f'    "{ws}",\n')
-    (ws / "lib/dispatch.py").write_text(source)
+    text = substitute(text, 'OPENCLAW_BIN = "/opt/homebrew/bin/openclaw"', 'OPENCLAW_BIN = "/usr/bin/true"')
+    text = substitute(text, "CODEX_BIN_CANDIDATES = [\n", f'CODEX_BIN_CANDIDATES = [\n    "{ws}/fake-backend",\n')
+    text = substitute(text, "ALLOWED_PROJECT_ROOTS = [\n", f'ALLOWED_PROJECT_ROOTS = [\n    "{ws}/projects",\n')
+    text = text.replace('    str(Path.home() / "Projects"),\n', '    "~/Projects",\n')
+    text = text.replace('    str(Path.home() / "github.com"),\n', '    "~/github.com",\n')
+    text = text.replace('    str(WORKSPACE),\n', f'    "{ws}",\n')
+    text = text.replace('    "~/.openclaw/workspace-butler",\n', f'    "{ws}",\n')
+    (ws / "lib/dispatch.py").write_text(text)
     cost = substitute_any(
-        (INSTALLED / "lib/cost.py").read_text(),
+        cost_path.read_text(),
         (
             'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
             'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
@@ -160,13 +176,15 @@ class DispatchAdapterDenialsTest(unittest.TestCase):
         self.assertNotIn("denials", summary)
 
 
-@unittest.skipUnless((INSTALLED / "lib/dispatch.py").is_file() and PYTHON.exists(), "Butler workspace not installed")
 class DispatchCase(CoreCase):
     def setUp(self):
         self.root = short_dir()
+        self.private_home = make_private_home()
         self.ws = fake_workspace(self.root)
-        self.dispatcher = DispatchAdapter(self.ws, PYTHON, workspace_adapters.PATH)
-        self.voice = SourceVoiceAdapter(self.ws, PYTHON, workspace_adapters.PATH, AMBIENT_PYTHON)
+        self.dispatcher = DispatchAdapter(self.ws, PYTHON, workspace_adapters.PATH,
+                                          extra_env={"HOME": str(self.private_home)})
+        self.voice = SourceVoiceAdapter(self.ws, PYTHON, workspace_adapters.PATH, AMBIENT_PYTHON,
+                                        extra_env={"HOME": str(self.private_home)})
         super().setUp()
         self.activate(dispatch_config())
 
@@ -180,6 +198,7 @@ class DispatchCase(CoreCase):
                     pass
         super().tearDown()
         shutil.rmtree(self.root, ignore_errors=True)
+        shutil.rmtree(self.private_home, ignore_errors=True)
 
     def make_core(self, **kwargs):
         return Core(self.tmp / "state", adapters={"test": self.adapter, "dispatcher": self.dispatcher,
@@ -201,7 +220,7 @@ class DispatchCase(CoreCase):
 
     def legacy(self, *args):
         done = subprocess.run([str(PYTHON), "-m", "lib.dispatch", *args], cwd=self.ws, capture_output=True, text=True,
-                              env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "PYTHONPATH": str(self.ws)},
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(self.private_home), "PYTHONPATH": str(self.ws)},
                               timeout=60)
         return done
 
@@ -319,7 +338,7 @@ class DispatchAdapterTest(DispatchCase):
 
 class DispatchCliTest(DispatchCase):
     def cli(self, *args, wait=None, socket=None, depth="0"):
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "PYTHONPATH": str(self.ws),
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.private_home), "PYTHONPATH": str(self.ws),
                "BUTLER_CORE_STATE": str(self.tmp / "state"), "BUTLER_CORE_SOCKET": str(socket or self.sock),
                "BUTLER_CHAIN_DEPTH": depth}
         driver = ("import sys; from lib import butler_core_client as c, dispatch as d\n"
@@ -388,15 +407,13 @@ class DispatchCliTest(DispatchCase):
         self.assertFalse(json.loads((self.tmp / "state/switches.json").read_text())["scenarios"]["dispatch"])
 
 
-@unittest.skipUnless(AMBIENT_PYTHON.exists() and (AMBIENT_SOURCE / "butler_ambient/work_tasks.py").is_file(),
-                     "ambient runtime not installed")
 class VoiceTaskTest(DispatchCase):
     def reviewed(self):
         script = ("import json,sys; from butler_ambient.work_tasks import WorkTasks; "
                   "print(json.dumps(WorkTasks(None, sys.argv[1]).prepare({'project':'demo','task':'check the readme',"
                   "'kind':'review'})))")
         done = subprocess.run([str(AMBIENT_PYTHON), "-c", script, str(self.ws)], capture_output=True, text=True,
-                              env={"PYTHONPATH": str(AMBIENT_SOURCE), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"},
+                              env={"PYTHONPATH": str(AMBIENT_SOURCE), "HOME": str(self.private_home), "PATH": "/usr/bin:/bin"},
                               timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)

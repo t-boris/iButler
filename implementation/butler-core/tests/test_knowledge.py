@@ -4,22 +4,20 @@ The vault harness copies the installed ``lib/vault.py`` and its write policy int
 a temporary workspace with a temporary vault root, so the core's adapter runs
 the real apply and check commands against real files, never the owner's vault.
 """
-from support import require_files
 import json
 import os
 import re
 import shutil
+import sys
 import unittest
 from pathlib import Path
 
-from butler_core.adapters import butler as workspace_adapters
 from butler_core.adapters.vault import KnowledgeAdapter, VaultAdapter
 from butler_core.service import Core
-from support import CoreCase, base_config
-from test_dispatch import substitute
+from support import TRACKED_WORKSPACE, CoreCase, assert_tracked_files, base_config
+from test_dispatch import substitute_any
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
-PYTHON = workspace_adapters.WORKSPACE_PYTHON
+PYTHON = Path(sys.executable)
 
 
 def knowledge_config():
@@ -37,18 +35,27 @@ def knowledge_config():
 
 
 def fake_workspace(root):
-    require_files(INSTALLED / "lib/vault.py", INSTALLED / "policies/write.yaml")
+    assert_tracked_files(TRACKED_WORKSPACE / "lib/vault.py", TRACKED_WORKSPACE / "policies/write.yaml")
     ws = (root / "ws").resolve()
     vault_root = (root / "vault").resolve()
     (ws / "lib").mkdir(parents=True)
     (ws / "policies").mkdir()
     (ws / "state").mkdir()
     (vault_root / "Daily Notes").mkdir(parents=True)
-    source = substitute((INSTALLED / "lib/vault.py").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                        f'WORKSPACE = Path("{ws}")')
+    source = substitute_any(
+        (TRACKED_WORKSPACE / "lib/vault.py").read_text(),
+        (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE = Path("{ws}")',
+    )
     (ws / "lib/vault.py").write_text(source)
-    policy = (INSTALLED / "policies/write.yaml").read_text()
-    policy = substitute(policy, "  path: /Users/boris/Documents/KnowledgeDB", f"  path: {vault_root}")
+    policy = substitute_any(
+        (TRACKED_WORKSPACE / "policies/write.yaml").read_text(),
+        ("  path: ~/Documents/KnowledgeDB", "  path: /Users/boris/Documents/KnowledgeDB"),
+        f"  path: {vault_root}",
+    )
     (ws / "policies/write.yaml").write_text(policy)
     (ws / "lib/__init__.py").write_text("")
     return ws, vault_root
@@ -57,7 +64,10 @@ def fake_workspace(root):
 class VaultCase(CoreCase):
     def make_core(self, **kwargs):
         self.ws, self.vault_root = fake_workspace(self.tmp)
-        self.vault = VaultAdapter(self.ws, PYTHON, os.environ.get("PATH", "/usr/bin:/bin"), {"TMPDIR": "/tmp"})
+        self.private_home = self.tmp / "home"
+        self.private_home.mkdir(exist_ok=True)
+        self.vault = VaultAdapter(self.ws, PYTHON, os.environ.get("PATH", "/usr/bin:/bin"),
+                                  {"TMPDIR": "/tmp", "HOME": str(self.private_home)})
         return Core(self.tmp / "state", adapters={"test": self.adapter, "vault": self.vault, "knowledge": KnowledgeAdapter()},
                     transports={"telegram:butler": self.transport}, clock=self.clock, reserve=0)
 
@@ -66,12 +76,13 @@ class VaultCase(CoreCase):
         self.activate(knowledge_config())
 
     def spec(self, kind, rel_path, content, action="allow", ensure_newline=True):
-        """Write a spec the way the installed library does, through that library."""
+        """Write a spec the way the tracked library does, through that library."""
         import subprocess
         code = (f"import json\nfrom lib import vault\n"
                 f"spec, digest = vault.write_spec({kind!r}, {rel_path!r}, {content!r}, action={action!r}, reason='test', "
                 f"ensure_newline={ensure_newline!r}, meta={{'source': 'test'}})\nprint(json.dumps({{'spec': str(spec), 'sha256': digest}}))")
-        done = subprocess.run([str(PYTHON), "-c", code], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(self.ws)},
+        done = subprocess.run([str(PYTHON), "-c", code], capture_output=True, text=True,
+                              env={**os.environ, "HOME": str(self.private_home), "PYTHONPATH": str(self.ws)},
                               cwd=self.ws, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)

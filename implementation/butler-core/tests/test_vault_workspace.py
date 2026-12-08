@@ -3,7 +3,6 @@
 The libraries are copied with their workspace and vault pointed at temporary
 folders; a stand-in core client records what they submit and answers as told.
 """
-from support import require_files
 import importlib
 import json
 import shutil
@@ -12,9 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_dispatch import substitute
-
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
+from support import TRACKED_WORKSPACE, assert_tracked_files
+from test_dispatch import substitute_any
 
 FAKE_CLIENT = '''
 import json
@@ -36,7 +34,7 @@ class Client:
             # The real core would run `lib.vault core-apply`; do the same here so the file appears.
             import subprocess, sys
             done = subprocess.run([sys.executable, "-m", "lib.vault", "core-apply", params["spec"], params["sha256"], "--operation", "op-1"],
-                                  capture_output=True, text=True, cwd=str(HERE.parent), env={"PYTHONPATH": str(HERE.parent), "PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
+                                  capture_output=True, text=True, cwd=str(HERE.parent), env={"PYTHONPATH": str(HERE.parent), "PATH": "/usr/bin:/bin", "HOME": str(HERE.parent)})
             if done.returncode: return {"id": "op-1", "state": "failed", "reason": done.stderr.strip()[-200:]}
             return {"id": "op-1", "state": "succeeded", "result": json.loads(done.stdout)}
         return {"id": "op-r", "state": "succeeded"}
@@ -44,7 +42,12 @@ class Client:
 
 
 def workspace(root, switches="vault knowledge"):
-    require_files(INSTALLED / "lib/vault.py", INSTALLED / "policies/write.yaml")
+    assert_tracked_files(
+        TRACKED_WORKSPACE / "lib/vault.py",
+        TRACKED_WORKSPACE / "lib/memory.py",
+        TRACKED_WORKSPACE / "lib/knowledge_sources.py",
+        TRACKED_WORKSPACE / "policies/write.yaml",
+    )
     ws = (root / "ws").resolve()
     vault_root = (root / "vault").resolve()
     (ws / "lib").mkdir(parents=True)
@@ -52,14 +55,24 @@ def workspace(root, switches="vault knowledge"):
     (ws / "state").mkdir()
     for folder in ("Daily Notes", "Knowledge/fact", "Projects/Demo", "Tasks", "Research"):
         (vault_root / folder).mkdir(parents=True)
-    source = substitute((INSTALLED / "lib/vault.py").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                        f'WORKSPACE = Path("{ws}")')
+    source = substitute_any(
+        (TRACKED_WORKSPACE / "lib/vault.py").read_text(),
+        (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE = Path("{ws}")',
+    )
     (ws / "lib/vault.py").write_text(source)
     # memory.py finds the vault through lib.vault and keeps no workspace path of its own.
-    sources = Path(__file__).resolve().parents[1] / "workspace/lib"
+    sources = TRACKED_WORKSPACE / "lib"
     (ws / "lib/memory.py").write_text((sources / "memory.py").read_text())
     (ws / "lib/knowledge_sources.py").write_text((sources / "knowledge_sources.py").read_text())
-    policy = substitute((INSTALLED / "policies/write.yaml").read_text(), "  path: /Users/boris/Documents/KnowledgeDB", f"  path: {vault_root}")
+    policy = substitute_any(
+        (TRACKED_WORKSPACE / "policies/write.yaml").read_text(),
+        ("  path: ~/Documents/KnowledgeDB", "  path: /Users/boris/Documents/KnowledgeDB"),
+        f"  path: {vault_root}",
+    )
     (ws / "policies/write.yaml").write_text(policy)
     (ws / "lib/__init__.py").write_text("")
     (ws / "lib/butler_core_client.py").write_text(FAKE_CLIENT)

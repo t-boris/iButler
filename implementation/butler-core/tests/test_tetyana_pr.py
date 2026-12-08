@@ -4,7 +4,6 @@ A temporary git repository stands in for the checkout, a recording script for
 ``gh``; nothing reaches GitHub. The switched path submits ``github.pr`` to a
 real core, which runs the same wrapper with ``--core-operation``.
 """
-from support import require_files
 import json
 import os
 import shutil
@@ -17,11 +16,12 @@ from pathlib import Path
 from butler_core.adapters.github import GitHubAdapter
 from butler_core.server import Server
 from butler_core.service import Core
-from support import CoreCase
+from support import TRACKED_WORKSPACE, CoreCase, assert_tracked_files
+from test_dispatch import substitute, substitute_any
 from test_github import github_config
 from test_runtime import short_dir
 
-INSTALLED = Path.home() / ".openclaw/workspace-tetyana-dyck/bin/tetyana-pr"
+TRACKED_TETYANA_PR = TRACKED_WORKSPACE / "tetyana-dyck/bin/tetyana-pr"
 CLIENT = Path(__file__).resolve().parents[1] / "butler_core/client.py"
 
 FAKE_GH = r'''#!/usr/bin/env python3
@@ -79,16 +79,40 @@ def fake_checkout(root):
 
 class TetyanaPRTest(CoreCase):
     def make_core(self, **kwargs):
-        require_files(INSTALLED)
-        self.ws = self.tmp / "tetyana"
+        assert_tracked_files(TRACKED_TETYANA_PR, CLIENT)
+        self.ws = (self.tmp / "tetyana").resolve()
         (self.ws / "bin").mkdir(parents=True)
-        shutil.copy(INSTALLED, self.ws / "bin/tetyana-pr")
+        (self.ws / "lib").mkdir(parents=True)
+        self.private_home = (self.tmp / "home").resolve()
+        self.private_home.mkdir(parents=True)
+        pr_source = TRACKED_TETYANA_PR.read_text()
+        lines = pr_source.splitlines(keepends=True)
+        if not lines or not lines[0].startswith("#!"):
+            raise AssertionError("expected shebang on line 1 of tetyana-pr")
+        lines[0] = f"#!{sys.executable}\n"
+        pr_source = "".join(lines)
+        pr_source = substitute_any(
+            pr_source,
+            (
+                'WORKSPACE = Path.home() / ".openclaw" / "workspace-tetyana-dyck"',
+                'WORKSPACE = Path("/Users/boris/.openclaw/workspace-tetyana-dyck")',
+            ),
+            f'WORKSPACE = Path("{self.ws}")',
+        )
+        (self.ws / "bin/tetyana-pr").write_text(pr_source)
         (self.ws / "bin/tetyana-pr").chmod(0o755)
+        client = substitute(CLIENT.read_text(), "AVAILABILITY_WAIT = 30.0", "AVAILABILITY_WAIT = 2.0")
+        (self.ws / "lib/butler_core_client.py").write_text(client)
         gh = self.ws / "bin/gh"
-        gh.write_text(FAKE_GH)
+        gh.write_text(FAKE_GH.replace("#!/usr/bin/env python3\n", f"#!{sys.executable}\n", 1))
         gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
         self.repo, self.remote = fake_checkout(self.tmp)
-        self.env_extra = {"TETYANA_CHECKOUT": str(self.repo), "GH_BIN": str(gh), "TETYANA_REPO": "t-boris/Tetyana-Dyck-Web"}
+        self.env_extra = {
+            "HOME": str(self.private_home),
+            "TETYANA_CHECKOUT": str(self.repo),
+            "GH_BIN": str(gh),
+            "TETYANA_REPO": "t-boris/Tetyana-Dyck-Web",
+        }
         self.github = GitHubAdapter(self.ws, os.environ.get("PATH", "/usr/bin:/bin"), {"TMPDIR": "/tmp", **self.env_extra})
         return Core(self.tmp / "state", adapters={"test": self.adapter, "github": self.github},
                     transports={"telegram:butler": self.transport}, clock=self.clock, reserve=0)

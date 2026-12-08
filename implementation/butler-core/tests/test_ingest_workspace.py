@@ -4,7 +4,6 @@ The installed ``lib/inbox.py`` is copied with its workspace pointed at a tempora
 folder and talks to a real core over its socket. The buffer file keeps the text;
 the core's ingest store gets the stable key and metadata only.
 """
-from support import require_files
 import json
 import os
 import shutil
@@ -14,20 +13,25 @@ import unittest
 from pathlib import Path
 
 from butler_core.server import Server
-from support import CoreCase
-from test_dispatch import substitute
+from support import TRACKED_WORKSPACE, CoreCase, assert_tracked_files
+from test_dispatch import substitute, substitute_any
 from test_runtime import short_dir
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
 CLIENT = Path(__file__).resolve().parents[1] / "butler_core/client.py"
 
 
 def fake_workspace(root):
-    require_files(INSTALLED / "lib/inbox.py")
+    assert_tracked_files(TRACKED_WORKSPACE / "lib/inbox.py")
     ws = (root / "ws").resolve()
     (ws / "lib").mkdir(parents=True)
-    source = substitute((INSTALLED / "lib/inbox.py").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                        f'WORKSPACE = Path("{ws}")')
+    source = substitute_any(
+        (TRACKED_WORKSPACE / "lib/inbox.py").read_text(),
+        (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE = Path("{ws}")',
+    )
     (ws / "lib/inbox.py").write_text(source)
     (ws / "lib/__init__.py").write_text("")
     client = substitute(CLIENT.read_text(), "AVAILABILITY_WAIT = 30.0", "AVAILABILITY_WAIT = 2.0")
@@ -52,7 +56,10 @@ class InboxIngestTest(CoreCase):
         super().tearDown()
 
     def library(self, code, switched=True):
-        env = {**os.environ, "PYTHONPATH": str(self.ws), "BUTLER_CORE_STATE": str(self.core.store.root),
+        home = self.tmp / "home"
+        home.mkdir(exist_ok=True)
+        env = {**os.environ, "HOME": str(home), "PYTHONPATH": str(self.ws),
+               "BUTLER_CORE_STATE": str(self.core.store.root),
                "BUTLER_CORE_SOCKET": str(self.sockdir / "core.sock")}
         if not switched:
             env["BUTLER_CORE_STATE"] = str(self.tmp / "no-core")

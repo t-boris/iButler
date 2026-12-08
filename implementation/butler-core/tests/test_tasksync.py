@@ -6,7 +6,6 @@ retry pacing and the workspace path elsewhere; the vault mirror is a stub. The
 core's adapter and the library talk to one fake Todoist over local HTTP, so a
 duplicate task would be visible.
 """
-from support import require_files
 import json
 import os
 import shutil
@@ -19,28 +18,34 @@ from butler_core.adapters.todoist import TodoistAdapter, TodoistClient
 from butler_core.server import Server
 from butler_core.service import Core
 from fake_todoist import FakeTodoist
-from support import CoreCase
-from test_dispatch import substitute
+from support import TRACKED_WORKSPACE, CoreCase, assert_tracked_files
+from test_dispatch import substitute, substitute_any
 from test_runtime import short_dir
 from test_todoist import todoist_config
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
 CLIENT = Path(__file__).resolve().parents[1] / "butler_core/client.py"
 
 
 def fake_workspace(root, api_base):
-    require_files(INSTALLED / "lib/todoist.py", INSTALLED / "lib/tasksync.py")
+    assert_tracked_files(TRACKED_WORKSPACE / "lib/todoist.py", TRACKED_WORKSPACE / "lib/tasksync.py")
     ws = (root / "ws").resolve()
     (ws / "lib").mkdir(parents=True)
     (ws / "state").mkdir()
-    library = (INSTALLED / "lib/todoist.py").read_text()
+    library = (TRACKED_WORKSPACE / "lib/todoist.py").read_text()
     library = substitute(library, 'API_BASE = "https://api.todoist.com/api/v1"', f'API_BASE = "{api_base}"')
     library = substitute(library, 'TOKEN_VAR = "TODOIST_API_TOKEN"', 'TOKEN_VAR = "FAKE_TODOIST_TOKEN"')
     library = substitute(library, "_MAX_RETRIES = 5", "_MAX_RETRIES = 2")
     library = substitute(library, "_BACKOFF_BASE = 1.0", "_BACKOFF_BASE = 0.01")
     (ws / "lib/todoist.py").write_text(library)
-    sync = (INSTALLED / "lib/tasksync.py").read_text()
-    sync = substitute(sync, 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")', f'WORKSPACE = Path("{ws}")')
+    sync = (TRACKED_WORKSPACE / "lib/tasksync.py").read_text()
+    sync = substitute_any(
+        sync,
+        (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE = Path("{ws}")',
+    )
     (ws / "lib/tasksync.py").write_text(sync)
     (ws / "lib/vault.py").write_text("def edit(rel, body, source=None):\n    return None\n")
     (ws / "lib/__init__.py").write_text("")
@@ -75,7 +80,9 @@ class TaskSyncTest(CoreCase):
         super().tearDown()
 
     def library(self, code, switched=True):
-        env = {**os.environ, "PYTHONPATH": str(self.ws), "FAKE_TODOIST_TOKEN": "library-token",
+        home = self.tmp / "home"
+        home.mkdir(exist_ok=True)
+        env = {**os.environ, "HOME": str(home), "PYTHONPATH": str(self.ws), "FAKE_TODOIST_TOKEN": "library-token",
                "BUTLER_CORE_STATE": str(self.core.store.root), "BUTLER_CORE_SOCKET": str(self.sockdir / "core.sock")}
         if not switched:
             env["BUTLER_CORE_STATE"] = str(self.tmp / "no-core")

@@ -1,14 +1,12 @@
 """BUG-044: vault reconciliation must not treat a later edit of the target as "not applied"
 and re-apply stale content over it.
 
-``lib/vault.py`` exists only in the installed workspace, so the library-side fix ships as an
-assertion-guarded patch (``workspace/patches/vault_reconcile_preimage.py``), paired with
-handling and defense-in-depth in ``VaultAdapter.reconcile``.
+The library-side fix is tracked in ``implementation/butler-core/workspace/lib/vault.py``
+and also ships as an assertion-guarded patch (``workspace/patches/vault_reconcile_preimage.py``),
+paired with handling and defense-in-depth in ``VaultAdapter.reconcile``.
 
-Pure unit tests cover ``VaultAdapter.reconcile`` and the patch script on synthetic sources so
-CI always exercises the full patch logic even when ``~/.openclaw/workspace-butler/lib/vault.py``
-is not installed. Harness tests run against temporary workspace copies of the installed library
-(guarded by ``require_files``) and never touch the installed file or live vault.
+Both pure unit tests and end-to-end harness tests run against temporary copies of the
+tracked repository ``workspace/lib/vault.py`` and never touch live files or the live vault.
 """
 from __future__ import annotations
 
@@ -21,21 +19,20 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from butler_core.adapters import butler as workspace_adapters
 from butler_core.adapters.base import DONE, NOT_DONE, UNKNOWN
 from butler_core.adapters.vault import KnowledgeAdapter, VaultAdapter
 from butler_core.service import Core
 
-from support import CoreCase, require_files
-from test_dispatch import substitute
+from support import TRACKED_WORKSPACE, CoreCase, assert_tracked_files
+from test_dispatch import substitute_any
 from test_knowledge import knowledge_config
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
-PYTHON = workspace_adapters.WORKSPACE_PYTHON
+PYTHON = Path(sys.executable)
 
 PATCH_FILE = Path(__file__).resolve().parents[1] / "workspace/patches/vault_reconcile_preimage.py"
 _spec = importlib.util.spec_from_file_location("vault_reconcile_preimage", PATCH_FILE)
@@ -267,9 +264,11 @@ class PatchScriptTest(unittest.TestCase):
                                  ensure_newline=True, meta={})
 
     def test_the_installed_library_has_the_shape_the_patch_expects(self):
-        require_files(INSTALLED / "lib/vault.py")
-        text = (INSTALLED / "lib/vault.py").read_text()
-        self.assertIn(patch.state(text), ("needed", "patched"))
+        vault_file = TRACKED_WORKSPACE / "lib/vault.py"
+        assert_tracked_files(vault_file)
+        text = vault_file.read_text()
+        self.assertEqual(patch.state(text), "patched")
+        self.assertEqual(patch.apply_patch(patch.revert(text)), text)
         # Orthogonality with BUG-035: patching BUG-044 leaves BUG-035's state intact.
         before_bug035 = delete_patch.state(text)
         after_bug044 = patch.apply_patch(text)
@@ -277,30 +276,41 @@ class PatchScriptTest(unittest.TestCase):
 
 
 class VaultReconcileHarnessTest(CoreCase):
-    """End-to-end reconciliation through Operations + VaultAdapter + temporary copies of installed lib/vault.py."""
+    """End-to-end reconciliation through Operations + VaultAdapter + temporary copies of tracked lib/vault.py."""
 
     def setUp(self):
-        require_files(INSTALLED / "lib/vault.py", INSTALLED / "policies/write.yaml", PYTHON)
+        assert_tracked_files(TRACKED_WORKSPACE / "lib/vault.py", TRACKED_WORKSPACE / "policies/write.yaml")
         super().setUp()
         self.activate(knowledge_config())
 
     def make_core(self, **kwargs):
         self.ws = (self.tmp / "ws").resolve()
         self.vault_root = (self.tmp / "vault").resolve()
+        self.private_home = (self.tmp / "home").resolve()
         (self.ws / "lib").mkdir(parents=True)
         (self.ws / "policies").mkdir()
         (self.ws / "state").mkdir()
+        self.private_home.mkdir()
         (self.vault_root / "Daily Notes").mkdir(parents=True)
         (self.vault_root / "Research/To Research").mkdir(parents=True)
-        self._base_source = substitute((INSTALLED / "lib/vault.py").read_text(),
-                                       'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                                       f'WORKSPACE = Path("{self.ws}")')
+        self._base_source = substitute_any(
+            (TRACKED_WORKSPACE / "lib/vault.py").read_text(),
+            (
+                'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+                'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+            ),
+            f'WORKSPACE = Path("{self.ws}")',
+        )
         (self.ws / "lib/vault.py").write_text(patch.apply_patch(unpatched(self._base_source)))
-        policy = substitute((INSTALLED / "policies/write.yaml").read_text(),
-                            "  path: /Users/boris/Documents/KnowledgeDB", f"  path: {self.vault_root}")
+        policy = substitute_any(
+            (TRACKED_WORKSPACE / "policies/write.yaml").read_text(),
+            ("  path: ~/Documents/KnowledgeDB", "  path: /Users/boris/Documents/KnowledgeDB"),
+            f"  path: {self.vault_root}",
+        )
         (self.ws / "policies/write.yaml").write_text(policy)
         (self.ws / "lib/__init__.py").write_text("")
-        self.vault = VaultAdapter(self.ws, PYTHON, os.environ.get("PATH", "/usr/bin:/bin"), {"TMPDIR": "/tmp"})
+        self.vault = VaultAdapter(self.ws, PYTHON, os.environ.get("PATH", "/usr/bin:/bin"),
+                                  {"TMPDIR": "/tmp", "HOME": str(self.private_home)})
         return Core(self.tmp / "state", adapters={"test": self.adapter, "vault": self.vault, "knowledge": KnowledgeAdapter()},
                     transports={"telegram:butler": self.transport}, clock=self.clock, reserve=0)
 
@@ -310,7 +320,8 @@ class VaultReconcileHarnessTest(CoreCase):
 
     def _run_py(self, code):
         return subprocess.run([str(PYTHON), "-c", code], capture_output=True, text=True,
-                              env={**os.environ, "PYTHONPATH": str(self.ws)}, cwd=self.ws, timeout=60)
+                              env={**os.environ, "HOME": str(self.private_home), "PYTHONPATH": str(self.ws)},
+                              cwd=self.ws, timeout=60)
 
     def write_spec(self, kind, rel_path, content, action="allow", ensure_newline=True):
         code = (f"import json\nfrom lib import vault\n"
@@ -323,7 +334,8 @@ class VaultReconcileHarnessTest(CoreCase):
 
     def core_check(self, spec_info):
         done = subprocess.run([str(PYTHON), "-m", "lib.vault", "core-check", spec_info["spec"], spec_info["sha256"]],
-                              capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(self.ws)},
+                              capture_output=True, text=True,
+                              env={**os.environ, "HOME": str(self.private_home), "PYTHONPATH": str(self.ws)},
                               cwd=self.ws, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
@@ -331,7 +343,8 @@ class VaultReconcileHarnessTest(CoreCase):
     def core_apply(self, spec_info, op_id="op-applied"):
         done = subprocess.run([str(PYTHON), "-m", "lib.vault", "core-apply", spec_info["spec"], spec_info["sha256"],
                                "--operation", op_id], capture_output=True, text=True,
-                              env={**os.environ, "PYTHONPATH": str(self.ws)}, cwd=self.ws, timeout=60)
+                              env={**os.environ, "HOME": str(self.private_home), "PYTHONPATH": str(self.ws)},
+                              cwd=self.ws, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 

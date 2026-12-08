@@ -17,7 +17,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from butler_core.system3 import BOOTSTRAP_INTERVAL, DECAY_INTERVAL, System3
-from support import CoreCase, base_config, require_files
+from support import CoreCase, base_config
 
 ZONE = ZoneInfo("America/Chicago")
 
@@ -618,16 +618,46 @@ class RetireNoopCronsTest(unittest.TestCase):
                 )
             self.assertEqual(sorted(p.name for p in folder.iterdir()), ["jobs.json", "openclaw.json"])
 
-    def test_live_cron_registry_matches_expected_safety_assertions_read_only(self):
-        require_files(retire.DEFAULT_JOBS, retire.DEFAULT_OPENCLAW_CONFIG)
-        before = retire.DEFAULT_JOBS.read_bytes()
-        plan = retire.inspect_jobs(retire.DEFAULT_JOBS, retire.DEFAULT_OPENCLAW_CONFIG)
-        self.assertLessEqual(len(plan), 3)
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            code = retire.main(["--jobs", str(retire.DEFAULT_JOBS), "--openclaw-config", str(retire.DEFAULT_OPENCLAW_CONFIG)])
-        self.assertIn(code, (0, 1))
-        self.assertEqual(retire.DEFAULT_JOBS.read_bytes(), before)
+    def test_realistic_cron_registry_matches_expected_safety_assertions_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            realistic = _synthetic_jobs()
+            realistic["jobs"].append({
+                "id": "keep-bamberg-morning",
+                "agentId": "bamberg-news",
+                "name": "bamberg-news-morning",
+                "enabled": True,
+                "schedule": {"kind": "cron", "expr": "0 8 * * *", "tz": "America/Chicago"},
+                "payload": {"kind": "agentTurn", "message": "Produce Bamberg morning brief"},
+                "delivery": {"mode": "announce", "channel": "telegram"},
+            })
+            jobs_path, config_path = self._write_fixture(folder, jobs=realistic)
+            before_jobs = jobs_path.read_bytes()
+            before_cfg = config_path.read_bytes()
+
+            plan = retire.inspect_jobs(jobs_path, config_path)
+            self.assertEqual([item["id"] for item in plan], [retire.DREAMING_ID, retire.DAILY_ID, retire.WEEKLY_ID])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = retire.main(["--jobs", str(jobs_path), "--openclaw-config", str(config_path)])
+            self.assertEqual(code, 1)
+            self.assertEqual(jobs_path.read_bytes(), before_jobs)
+            self.assertEqual(config_path.read_bytes(), before_cfg)
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["jobs.json", "openclaw.json"])
+
+            # Once retired, a registry with only non-target jobs reports 0 and stays untouched byte-for-byte.
+            cleaned = {
+                "version": 1,
+                "jobs": [j for j in realistic["jobs"] if j["id"] not in (retire.DREAMING_ID, retire.DAILY_ID, retire.WEEKLY_ID)],
+            }
+            jobs_path.write_text(json.dumps(cleaned, indent=2), encoding="utf-8")
+            before_clean = jobs_path.read_bytes()
+            self.assertEqual(retire.inspect_jobs(jobs_path, config_path), [])
+            with contextlib.redirect_stdout(io.StringIO()):
+                code_clean = retire.main(["--jobs", str(jobs_path), "--openclaw-config", str(config_path)])
+            self.assertEqual(code_clean, 0)
+            self.assertEqual(jobs_path.read_bytes(), before_clean)
+            self.assertEqual(config_path.read_bytes(), before_cfg)
 
 
 if __name__ == "__main__":

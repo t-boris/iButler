@@ -4,10 +4,7 @@ import re
 import unittest
 from pathlib import Path
 
-try:
-    import yaml
-except ImportError:                      # the policy is plain YAML; without PyYAML only the text checks below run
-    yaml = None
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_PATHS = {"/plugins/webhooks/tetyana-dyck-ci"}
@@ -24,7 +21,6 @@ class PolicyTest(unittest.TestCase):
     def setUp(self):
         self.text = (ROOT / "ngrok-policy.yml").read_text()
 
-    @unittest.skipIf(yaml is None, "PyYAML not installed")
     def test_one_rule_answers_404_to_everything_but_the_allowed_routes(self):
         policy = yaml.safe_load(self.text)
         rules = policy["on_http_request"]

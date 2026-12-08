@@ -9,7 +9,6 @@ with a stand-in core client that records what the library submits.
 The control is built by REVERSING the patch on the installed text, so it keeps working
 whether or not the installed file has been patched yet.
 """
-from support import require_files
 import contextlib
 import importlib.util
 import inspect
@@ -21,7 +20,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_vault_workspace import INSTALLED, load, workspace
+from support import TRACKED_WORKSPACE, assert_tracked_files
+from test_vault_workspace import load, workspace
 
 PATCH_FILE = Path(__file__).resolve().parents[1] / "workspace/patches/vault_delete_managed_by.py"
 _spec = importlib.util.spec_from_file_location("vault_delete_managed_by", PATCH_FILE)
@@ -106,8 +106,11 @@ class PatchScriptTest(unittest.TestCase):
                 self.assertEqual(patch.main(["--target", str(Path(folder) / "missing.py")]), 2)
 
     def test_the_installed_library_has_the_shape_the_patch_expects(self):
-        require_files(INSTALLED / "lib/vault.py")
-        self.assertIn(patch.state((INSTALLED / "lib/vault.py").read_text()), ("needed", "patched"))
+        vault_file = TRACKED_WORKSPACE / "lib/vault.py"
+        assert_tracked_files(vault_file)
+        text = vault_file.read_text()
+        self.assertEqual(patch.state(text), "patched")
+        self.assertEqual(patch.apply_patch(patch.revert(text)), text)
 
 
 class StubDeleteRoutingTest(unittest.TestCase):
@@ -144,7 +147,7 @@ class StubDeleteRoutingTest(unittest.TestCase):
         return [call["kind"] for call in self.calls()]
 
     def setUp(self):
-        require_files(INSTALLED / "lib/vault.py", INSTALLED / "policies/write.yaml")
+        assert_tracked_files(TRACKED_WORKSPACE / "lib/vault.py", TRACKED_WORKSPACE / "policies/write.yaml")
 
     def audit(self):
         path = self.ws / "logs/obsidian-writes.jsonl"

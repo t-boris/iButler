@@ -11,14 +11,15 @@ from butler_core.adapters.base import DONE, NOT_DONE, Adapter, Ambiguous, NotDis
 from butler_core.adapters.testing import ScriptedAdapter
 from butler_core.service import Core
 
-def require_files(*paths):
-    """Private-workspace integration tests are optional on a clean checkout.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+TRACKED_WORKSPACE = Path(__file__).resolve().parents[1] / "workspace"
 
-    Local release verification still runs them when the actual source tools
-    are installed; CI must not pretend those private dependencies are present.
-    """
+
+def assert_tracked_files(*paths):
+    """Tracked repository sources must always exist; missing files fail loudly instead of skipping."""
     missing = [str(path) for path in paths if not Path(path).is_file()]
-    if missing:raise unittest.SkipTest("private workspace dependency not installed: " + ", ".join(missing))
+    if missing:
+        raise AssertionError("tracked repository file missing: " + ", ".join(missing))
 
 
 OWNER = "telegram:1000001"

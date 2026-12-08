@@ -6,7 +6,6 @@ core runs that same CLI again with ``--core-operation``; the test observes that 
 daily run uploads under the standing authorization, a research run waits for the
 owner, and the legacy path still runs when the switch is off.
 """
-from support import require_files
 import json
 import os
 import shutil
@@ -18,12 +17,11 @@ from pathlib import Path
 from butler_core.adapters.youtube import YouTubeAdapter
 from butler_core.server import Server
 from butler_core.service import Core
-from support import CoreCase
-from test_dispatch import substitute
+from support import TRACKED_WORKSPACE, CoreCase, assert_tracked_files
+from test_dispatch import substitute, substitute_any
 from test_media import media_config
 from test_runtime import short_dir
 
-INSTALLED = Path.home() / ".openclaw/workspace-butler"
 CLIENT = Path(__file__).resolve().parents[1] / "butler_core/client.py"
 
 FAKE_LIBRARY = '''"""Stand-in for lib/youtube.py: receipts as the real library writes them, no network."""
@@ -112,14 +110,27 @@ def channel_info(profile="default"):
 
 
 def fake_workspace(root):
-    require_files(INSTALLED / "bin/butler-youtube")
+    cli_source = TRACKED_WORKSPACE / "bin/butler-youtube"
+    assert_tracked_files(cli_source)
     ws = (root / "ws").resolve()
     (ws / "bin").mkdir(parents=True)
     (ws / "lib").mkdir()
     (ws / "runs").mkdir()
     (ws / "creds").mkdir()
-    cli = substitute((INSTALLED / "bin/butler-youtube").read_text(), 'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
-                     f'WORKSPACE = Path("{ws}")')
+    cli = cli_source.read_text()
+    lines = cli.splitlines(keepends=True)
+    if not lines or not lines[0].startswith("#!"):
+        raise AssertionError("expected shebang on line 1 of butler-youtube")
+    lines[0] = f"#!{sys.executable}\n"
+    cli = "".join(lines)
+    cli = substitute_any(
+        cli,
+        (
+            'WORKSPACE = Path.home() / ".openclaw" / "workspace-butler"',
+            'WORKSPACE = Path("/Users/boris/.openclaw/workspace-butler")',
+        ),
+        f'WORKSPACE = Path("{ws}")',
+    )
     (ws / "bin/butler-youtube").write_text(cli)
     (ws / "bin/butler-youtube").chmod(0o755)
     (ws / "lib/youtube.py").write_text(FAKE_LIBRARY.format(creds=ws / "creds", runs=ws / "runs", ws=ws))
@@ -140,8 +151,11 @@ def make_run(ws, episode_id, profile):
 class YouTubeCLITest(CoreCase):
     def make_core(self, **kwargs):
         self.ws = fake_workspace(self.tmp)
+        self.private_home = self.tmp / "home"
+        self.private_home.mkdir(exist_ok=True)
         path_env = os.environ.get("PATH", "/usr/bin:/bin")
-        self.youtube = YouTubeAdapter(self.ws, path_env, {"TMPDIR": "/tmp"}, clock=self.clock)
+        self.youtube = YouTubeAdapter(self.ws, path_env, {"TMPDIR": "/tmp", "HOME": str(self.private_home)},
+                                      clock=self.clock)
         from butler_core.adapters.exports import ExportAdapter
         return Core(self.tmp / "state", adapters={"test": self.adapter, "youtube": self.youtube, "export": ExportAdapter()},
                     transports={"telegram:butler": self.transport}, clock=self.clock, reserve=0)
@@ -162,7 +176,8 @@ class YouTubeCLITest(CoreCase):
         super().tearDown()
 
     def cli(self, *arguments, switched=True, timeout=120):
-        env = {**os.environ, "PYTHONPATH": str(self.ws), "BUTLER_CORE_STATE": str(self.core.store.root),
+        env = {**os.environ, "HOME": str(self.private_home), "PYTHONPATH": str(self.ws),
+               "BUTLER_CORE_STATE": str(self.core.store.root),
                "BUTLER_CORE_SOCKET": str(self.sockdir / "core.sock"), "BUTLER_YOUTUBE_CREDENTIALS": str(self.ws / "creds"),
                "BUTLER_NEWS_VIDEO_RUNS": str(self.ws / "runs")}
         if not switched:

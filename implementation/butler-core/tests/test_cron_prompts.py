@@ -11,8 +11,10 @@ import unittest
 from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[1]
-PROMPT = CORE / "workspace/state/project-digest-daily-cron-prompt.txt"
-PLAYBOOKS = [CORE.parent / "news-video/live-patches/AGENTS.md", CORE.parent / "news-video/live-patches/CLAUDE.md"]
+WORKSPACE = CORE / "workspace"
+PROMPT = WORKSPACE / "state/project-digest-daily-cron-prompt.txt"
+PLAYBOOKS = [WORKSPACE / "docs/ingest-and-inbox.md"]
+ENTRYPOINTS = [WORKSPACE / "AGENTS.md", WORKSPACE / "CLAUDE.md"]
 SILENT_WITHOUT_TOKEN = re.compile(r"(finish|end|stop)\s+(quietly|silently)|write nothing|say nothing|reply with nothing", re.I)
 
 
@@ -41,6 +43,13 @@ class ProjectDigestPromptTest(unittest.TestCase):
                 first_step = next(line for line in section.splitlines() if line.startswith("1. "))
                 self.assertIn("exactly `NO_REPLY`", first_step)
                 self.assertIsNone(SILENT_WITHOUT_TOKEN.search(first_step))
+
+    def test_agents_and_claude_point_to_ingest_and_inbox_playbook(self):
+        for doc in ENTRYPOINTS:
+            with self.subTest(doc.name):
+                text = doc.read_text()
+                self.assertIn("`docs/ingest-and-inbox.md`", text)
+                self.assertIn("project chat digests", text)
 
 
 if __name__ == "__main__":
