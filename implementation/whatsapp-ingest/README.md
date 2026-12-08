@@ -27,18 +27,24 @@ Instagram отсутствует в конфигурации проверенн�
 
 ## Установка и обслуживание
 
-Проверенная версия: OpenClaw и `@openclaw/whatsapp` **2026.5.27**.
-Применяется локальный патч двух сборок WhatsApp-плагина: monitor и session.
-Для этой версии штатный `message_received` является наблюдательным хуком и
+Проверенные версии: OpenClaw и `@openclaw/whatsapp` **2026.5.27** (`dist/monitor-*.js`,
+`dist/session-*.js`) и **2026.12.4** (`dist/.setup/monitor-*.mjs`,
+`dist/.setup/socket-close-*.mjs`, вложенный `normalizedMsg`, `messages.inbound.byChannel.whatsapp: 0`).
+Применяется локальный патч двух сборок WhatsApp-плагина: monitor и session/socket.
+Для обеих версий штатный `message_received` остаётся наблюдательным хуком и
 не предоставляет нужной ранней остановки до реакций и запуска агента.
 Описание хуков: [официальная документация OpenClaw](https://docs.openclaw.ai/plugins/hooks).
 
 Рабочая копия установщика и проверки запуска расположена в
 `~/.openclaw/tools/whatsapp-ingest/`; запуск службы не зависит от папки проекта.
-Обёртка службы `~/.openclaw/service-env/ai.openclaw.gateway-env-wrapper.sh`
-выполняет `preflight.py` перед запуском шлюза. Если обновление стёрло патч или
-изменилась защитная конфигурация, проверка отключает WhatsApp, позволяя остальным
-каналам запуститься. Патч не применяется автоматически к незнакомой версии.
+Поскольку `openclaw gateway restart` перезаписывает встроенную обёртку
+`~/.openclaw/service-env/ai.openclaw.gateway-env-wrapper.sh`, в `2026.12.4`
+проверка `preflight.py` подключается через выделенный исполняемый wrapper
+`~/.openclaw/wrappers/gateway-preflight-wrapper.sh` (`openclaw gateway install --wrapper`),
+устойчивый к перезапускам. Если обновление стёрло патч, пропала настройка
+`sendReadReceipts: false` / `debounce=0` или появилась маршрутизация `bindings` на `whatsapp`,
+проверка отключает только WhatsApp, позволяя остальным каналам запуститься.
+Патч не применяется автоматически к незнакомой версии.
 
 После обновления сначала отключить WhatsApp, затем применить и проверить патч:
 
