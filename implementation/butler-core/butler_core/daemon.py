@@ -7,6 +7,7 @@ bootstrap configuration; every later change goes through ``config activate``.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -57,12 +58,25 @@ def adapters():
     return found
 
 
-def shadow_model():
+def _utc_now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def shadow_model(*, eager=False):
     try:
-        from .system1 import load
+        from .system1 import lazy_load, load
     except ImportError:
         return None
-    return load()
+    return load() if eager else lazy_load()
+
+
+def _start_shadow_model(core):
+    model = getattr(getattr(core, "shadow", None), "model", None)
+    start_loading = getattr(model, "start_loading", None)
+    if callable(start_loading):
+        start_loading()
+        return True
+    return False
 
 
 class CronJob:
@@ -105,26 +119,34 @@ def build(root, *, workers=True):
     return core, server
 
 
-def run(root):
+def run(root, *, stop_event=None):
     began = time.monotonic()
     core, server = build(root)
-    stopping = threading.Event()
+    built = time.monotonic()
+    stopping = stop_event if stop_event is not None else threading.Event()
+    if stop_event is None and threading.current_thread() is threading.main_thread():
+        def stop(*_):
+            stopping.set()
 
-    def stop(*_):
-        stopping.set()
-
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
     server.start()
+    served = time.monotonic()
     recovery = core.start()
-    print(json.dumps({"event": "core.started", "version": __version__, "pid": os.getpid(),
+    recovered = time.monotonic()
+    shadow_async = _start_shadow_model(core)
+    print(json.dumps({"event": "core.started", "ts": _utc_now(), "version": __version__, "pid": os.getpid(),
                       "recovered": {k: len(v) if isinstance(v, (list, dict)) else v for k, v in recovery.items()},
-                      "seconds": round(time.monotonic() - began, 2)}), flush=True)
+                      "seconds": round(recovered - began, 2),
+                      "phases_ms": {"build": round((built - began) * 1000, 1),
+                                    "server": round((served - built) * 1000, 1),
+                                    "recovery": round((recovered - served) * 1000, 1)},
+                      "shadow_async": shadow_async}), flush=True)
     while not stopping.wait(1):
         pass
     server.stop()
     core.stop()
-    print(json.dumps({"event": "core.stopped", "pid": os.getpid()}), flush=True)
+    print(json.dumps({"event": "core.stopped", "ts": _utc_now(), "pid": os.getpid()}), flush=True)
     return 0
 
 
