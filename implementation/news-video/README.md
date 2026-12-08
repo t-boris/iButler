@@ -73,6 +73,23 @@ minterpolate) и кэшируются в `assets/motion-cache/`. В блоке �
 рендера выпуски и промежуточные артефакты сохраняются; очистка не запускается
 автоматически.
 
+## Развёртывание в продакшен
+
+Все обновления общего рендерера `lib/news_video.py` (обе копии — для Butler и для Bamberg),
+схемы `schemas/news-video-episode-v1.json`, `edition.json`, `bin/butler-news-video`,
+воркер-промпта и обоих кронов `news-video-morning` / `news-video-evening` выполняются
+**только** через каноническую команду из выбранного Git-коммита (см.
+[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md)):
+
+```sh
+implementation/deploy/bin/deploy-shared-assets deploy \
+  --commit <git-sha> --authorize "<owner-approval>"
+implementation/deploy/bin/deploy-shared-assets drift --compare-ref HEAD
+```
+
+При изменениях, затрагивающих также редакцию Bamberg, выполните
+`implementation/deploy/bin/deploy-bamberg-edition` сразу после `deploy-shared-assets`.
+
 ## Проверка
 
 ```sh

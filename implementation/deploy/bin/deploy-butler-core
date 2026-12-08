@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Canonical production deployment, drift, and status command for butler-core."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from butler_deploy.cli import main
+
+if __name__ == "__main__":
+    raise SystemExit(main("butler-core"))

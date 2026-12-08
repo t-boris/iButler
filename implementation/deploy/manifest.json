@@ -1,0 +1,1455 @@
+{
+  "schema_version": 1,
+  "deployment_order": [
+    "butler-core",
+    "ambient-awareness",
+    "shared-assets",
+    "bamberg-edition"
+  ],
+  "releases": {
+    "butler-core": {
+      "command": "implementation/deploy/bin/deploy-butler-core",
+      "description": "Butler Core daemon, venv wheel, Swift launcher, CLI wrappers, OpenClaw bridge, runtime.json, and staged policy config (never auto-activated).",
+      "assets": [
+        {
+          "target": ".openclaw/workspace-butler/lib/butler_core_client.py",
+          "source": "implementation/butler-core/butler_core/client.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/butler_rules.py",
+          "source": "implementation/butler-core/butler_core/rules.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/bridge/index.js",
+          "source": "implementation/butler-core/bridge/index.js",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/bridge/package.json",
+          "source": "implementation/butler-core/bridge/package.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/bridge/openclaw.plugin.json",
+          "source": "implementation/butler-core/bridge/openclaw.plugin.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/bridge/lib/bridge.js",
+          "source": "implementation/butler-core/bridge/lib/bridge.js",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/bridge/lib/core.js",
+          "source": "implementation/butler-core/bridge/lib/core.js",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/bridge/lib/process.js",
+          "source": "implementation/butler-core/bridge/lib/process.js",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/bridge/lib/telegram.js",
+          "source": "implementation/butler-core/bridge/lib/telegram.js",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/.venv",
+          "source": "implementation/butler-core",
+          "kind": "built",
+          "artifact": "venv",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/butler-core/ButlerCore.app",
+          "source": "implementation/butler-core/native/launcher.swift",
+          "kind": "built",
+          "artifact": "launcher_app",
+          "mode": "0755",
+          "template": false,
+          "preserve_tcc": true
+        },
+        {
+          "target": ".openclaw/tools/butler-core/bin/butler-core",
+          "source": null,
+          "kind": "generated",
+          "artifact": "cli_wrapper",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-core",
+          "source": null,
+          "kind": "generated",
+          "artifact": "cli_wrapper",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": "Library/LaunchAgents/com.boris.butler-core.plist",
+          "source": null,
+          "kind": "generated",
+          "artifact": "launch_agent",
+          "mode": "0600",
+          "template": false
+        },
+        {
+          "target": ".local/share/butler-core/runtime.json",
+          "source": null,
+          "kind": "generated",
+          "artifact": "runtime_config",
+          "mode": "0600",
+          "template": false
+        },
+        {
+          "target": ".local/share/butler-core/config-generated.json",
+          "source": null,
+          "kind": "generated",
+          "artifact": "staged_policy_config",
+          "mode": "0600",
+          "template": false
+        }
+      ],
+      "managed_dirs": [
+        {
+          "path": ".openclaw/tools/butler-core/bridge",
+          "scan_mode": "code"
+        },
+        {
+          "path": ".openclaw/tools/butler-core/bridge/lib",
+          "scan_mode": "code"
+        }
+      ],
+      "preserved_private_paths": [
+        ".local/share/butler-core/core.sqlite3",
+        ".local/share/butler-core/core.sqlite3-wal",
+        ".local/share/butler-core/core.sqlite3-shm",
+        ".local/share/butler-core/conversation.sqlite3",
+        ".local/share/butler-core/bootstrap-config.json",
+        ".local/share/butler-core/logs",
+        ".local/share/butler-core/backups",
+        ".local/share/butler-core/feedback-summaries.jsonl",
+        ".openclaw/openclaw.json"
+      ],
+      "repo_watch_prefixes": [
+        "implementation/butler-core/butler_core",
+        "implementation/butler-core/bridge",
+        "implementation/butler-core/native",
+        "implementation/butler-core/pyproject.toml",
+        "implementation/butler-core/Makefile",
+        "implementation/butler-core/deploy.py"
+      ],
+      "cron_jobs": []
+    },
+    "ambient-awareness": {
+      "command": "implementation/deploy/bin/deploy-ambient-awareness",
+      "description": "Ambient Awareness daemon, venv wheels (butler_core + butler_ambient), native Swift helpers, ButlerAwareness.app, Butler.app UI, mcporter entry, and dialogue Ollama launch agent.",
+      "assets": [
+        {
+          "target": ".openclaw/tools/ambient-awareness/.venv",
+          "source": "implementation/ambient-awareness",
+          "kind": "built",
+          "artifact": "venv",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/native/butler-screen",
+          "source": "implementation/ambient-awareness/butler_ambient/native/screenshot.swift",
+          "kind": "built",
+          "artifact": "native_helper",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/native/butler-panel",
+          "source": "implementation/ambient-awareness/butler_ambient/native/panel.swift",
+          "kind": "built",
+          "artifact": "native_helper",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/native/butler-audio",
+          "source": "implementation/ambient-awareness/butler_ambient/native/audio.swift",
+          "kind": "built",
+          "artifact": "native_helper",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/native/butler-system-audio",
+          "source": "implementation/ambient-awareness/butler_ambient/native/system-audio.swift",
+          "kind": "built",
+          "artifact": "native_helper",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/native/butler-camera",
+          "source": "implementation/ambient-awareness/butler_ambient/native/camera.swift",
+          "kind": "built",
+          "artifact": "native_helper",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/native/butler-owner-auth",
+          "source": "implementation/ambient-awareness/butler_ambient/native/owner-auth.swift",
+          "kind": "built",
+          "artifact": "native_helper",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/native/libspeexdsp.1.dylib",
+          "source": null,
+          "kind": "built",
+          "artifact": "native_dylib",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/ButlerAwareness.app",
+          "source": "implementation/ambient-awareness/butler_ambient/native/launcher.swift",
+          "kind": "built",
+          "artifact": "launcher_app",
+          "mode": "0755",
+          "template": false,
+          "preserve_tcc": true
+        },
+        {
+          "target": "Applications/Butler.app",
+          "source": "implementation/ambient-awareness/build_app.py",
+          "kind": "built",
+          "artifact": "ui_app",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/tools/ambient-awareness/bin/butler-ambient",
+          "source": null,
+          "kind": "generated",
+          "artifact": "cli_wrapper",
+          "mode": "0700",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-ambient",
+          "source": null,
+          "kind": "generated",
+          "artifact": "cli_wrapper",
+          "mode": "0700",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/config/mcporter.json",
+          "source": null,
+          "kind": "generated",
+          "artifact": "mcporter_entry",
+          "mode": "0600",
+          "template": false
+        },
+        {
+          "target": "Library/LaunchAgents/com.boris.butler-awareness.plist",
+          "source": null,
+          "kind": "generated",
+          "artifact": "launch_agent",
+          "mode": "0600",
+          "template": false
+        },
+        {
+          "target": "Library/LaunchAgents/com.boris.butler-dialogue-ollama.plist",
+          "source": "implementation/ambient-awareness/dialogue_server.py",
+          "kind": "generated",
+          "artifact": "dialogue_launch_agent",
+          "mode": "0600",
+          "template": false
+        }
+      ],
+      "managed_dirs": [
+        {
+          "path": ".openclaw/tools/ambient-awareness/native",
+          "scan_mode": "code"
+        }
+      ],
+      "preserved_private_paths": [
+        ".local/share/butler-ambient/ambient.sqlite3",
+        ".local/share/butler-ambient/ambient.sqlite3-wal",
+        ".local/share/butler-ambient/ambient.sqlite3-shm",
+        ".local/share/butler-ambient/config.json",
+        ".local/share/butler-ambient/references",
+        ".local/share/butler-ambient/logs",
+        ".local/share/butler-ambient/media",
+        ".local/share/butler-ambient/models",
+        ".openclaw/openclaw.json"
+      ],
+      "repo_watch_prefixes": [
+        "implementation/ambient-awareness/butler_ambient",
+        "implementation/ambient-awareness/build_app.py",
+        "implementation/ambient-awareness/dialogue_server.py",
+        "implementation/ambient-awareness/pyproject.toml",
+        "implementation/ambient-awareness/Makefile"
+      ],
+      "cron_jobs": []
+    },
+    "shared-assets": {
+      "command": "implementation/deploy/bin/deploy-shared-assets",
+      "description": "Butler workspace CLIs, libraries, docs, policies, prompts, BOTH copies of shared news_video.py and episode schema, Butler edition.json, and all 12 Butler OpenClaw cron jobs.",
+      "assets": [
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-backburner",
+          "source": "implementation/butler-core/workspace/bin/butler-backburner",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-bootstrap",
+          "source": "implementation/butler-core/workspace/bin/butler-bootstrap",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-broll",
+          "source": "implementation/butler-core/workspace/bin/butler-broll",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-daily",
+          "source": "implementation/butler-core/workspace/bin/butler-daily",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-dispatch",
+          "source": "implementation/butler-core/workspace/bin/butler-dispatch",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-doctor",
+          "source": "implementation/butler-core/workspace/bin/butler-doctor",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-inbox",
+          "source": "implementation/butler-core/workspace/bin/butler-inbox",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-ingest",
+          "source": "implementation/butler-core/workspace/bin/butler-ingest",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-interest",
+          "source": "implementation/butler-core/workspace/bin/butler-interest",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-lesson",
+          "source": "implementation/butler-core/workspace/bin/butler-lesson",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-mail",
+          "source": "implementation/butler-core/workspace/bin/butler-mail",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-map",
+          "source": "implementation/butler-core/workspace/bin/butler-map",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-morning",
+          "source": "implementation/butler-core/workspace/bin/butler-morning",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-news-collect",
+          "source": "implementation/butler-core/workspace/bin/butler-news-collect",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-notify",
+          "source": "implementation/butler-core/workspace/bin/butler-notify",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-people",
+          "source": "implementation/butler-core/workspace/bin/butler-people",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-recall",
+          "source": "implementation/butler-core/workspace/bin/butler-recall",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-reindex",
+          "source": "implementation/butler-core/workspace/bin/butler-reindex",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-remember",
+          "source": "implementation/butler-core/workspace/bin/butler-remember",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-research",
+          "source": "implementation/butler-core/workspace/bin/butler-research",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-review",
+          "source": "implementation/butler-core/workspace/bin/butler-review",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-selfcheck",
+          "source": "implementation/butler-core/workspace/bin/butler-selfcheck",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-send-tasks",
+          "source": "implementation/butler-core/workspace/bin/butler-send-tasks",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-show-news",
+          "source": "implementation/butler-core/workspace/bin/butler-show-news",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-status",
+          "source": "implementation/butler-core/workspace/bin/butler-status",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-task",
+          "source": "implementation/butler-core/workspace/bin/butler-task",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-tasks-html",
+          "source": "implementation/butler-core/workspace/bin/butler-tasks-html",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-todoist",
+          "source": "implementation/butler-core/workspace/bin/butler-todoist",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-tokens",
+          "source": "implementation/butler-core/workspace/bin/butler-tokens",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-youtube",
+          "source": "implementation/butler-core/workspace/bin/butler-youtube",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/patch-openclaw-tools",
+          "source": "implementation/butler-core/workspace/bin/patch-openclaw-tools",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/tg-userbot",
+          "source": "implementation/butler-core/workspace/bin/tg-userbot",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/tg-userbot-login",
+          "source": "implementation/butler-core/workspace/bin/tg-userbot-login",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/transcribe-via-openai",
+          "source": "implementation/butler-core/workspace/bin/transcribe-via-openai",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/bin/butler-news-video",
+          "source": "implementation/news-video/bin/butler-news-video",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-tetyana-dyck/bin/tetyana-pr",
+          "source": "implementation/butler-core/workspace/tetyana-dyck/bin/tetyana-pr",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/__init__.py",
+          "source": "implementation/butler-core/workspace/lib/__init__.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/backburner.py",
+          "source": "implementation/butler-core/workspace/lib/backburner.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/bootstrap.py",
+          "source": "implementation/butler-core/workspace/lib/bootstrap.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/butler_maps.py",
+          "source": "implementation/butler-core/workspace/lib/butler_maps.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/cost.py",
+          "source": "implementation/butler-core/workspace/lib/cost.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/daily.py",
+          "source": "implementation/butler-core/workspace/lib/daily.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/dispatch.py",
+          "source": "implementation/butler-core/workspace/lib/dispatch.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/embeddings.py",
+          "source": "implementation/butler-core/workspace/lib/embeddings.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/github_status.py",
+          "source": "implementation/butler-core/workspace/lib/github_status.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/health.py",
+          "source": "implementation/butler-core/workspace/lib/health.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/inbox.py",
+          "source": "implementation/butler-core/workspace/lib/inbox.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/ingest.py",
+          "source": "implementation/butler-core/workspace/lib/ingest.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/interests.py",
+          "source": "implementation/butler-core/workspace/lib/interests.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/knowledge_sources.py",
+          "source": "implementation/butler-core/workspace/lib/knowledge_sources.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/lessons.py",
+          "source": "implementation/butler-core/workspace/lib/lessons.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/mail.py",
+          "source": "implementation/butler-core/workspace/lib/mail.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/manifests.py",
+          "source": "implementation/butler-core/workspace/lib/manifests.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/memory.py",
+          "source": "implementation/butler-core/workspace/lib/memory.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/news_sources.py",
+          "source": "implementation/butler-core/workspace/lib/news_sources.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/people.py",
+          "source": "implementation/butler-core/workspace/lib/people.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/research.py",
+          "source": "implementation/butler-core/workspace/lib/research.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/tasks.py",
+          "source": "implementation/butler-core/workspace/lib/tasks.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/tasksync.py",
+          "source": "implementation/butler-core/workspace/lib/tasksync.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/todoist.py",
+          "source": "implementation/butler-core/workspace/lib/todoist.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/vault.py",
+          "source": "implementation/butler-core/workspace/lib/vault.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/youtube.py",
+          "source": "implementation/butler-core/workspace/lib/youtube.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/butler_broll.py",
+          "source": "implementation/news-video/lib/butler_broll.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/lib/news_video.py",
+          "source": "implementation/news-video/lib/news_video.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false,
+          "role": "renderer_copy"
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/lib/news_video.py",
+          "source": "implementation/news-video/lib/news_video.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false,
+          "role": "renderer_copy"
+        },
+        {
+          "target": ".openclaw/workspace-butler/schemas/news-video-episode-v1.json",
+          "source": "implementation/news-video/schemas/news-video-episode-v1.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/schemas/news-video-episode-v1.json",
+          "source": "implementation/news-video/schemas/news-video-episode-v1.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/edition.json",
+          "source": "implementation/news-video/edition.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/ambient-and-display.md",
+          "source": "implementation/butler-core/workspace/docs/ambient-and-display.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/back-burner.md",
+          "source": "implementation/butler-core/workspace/docs/back-burner.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/background-work.md",
+          "source": "implementation/butler-core/workspace/docs/background-work.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/butler-core.md",
+          "source": "implementation/butler-core/workspace/docs/butler-core.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/clis.md",
+          "source": "implementation/butler-core/workspace/docs/clis.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/display-diagrams.md",
+          "source": "implementation/butler-core/workspace/docs/display-diagrams.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/email.md",
+          "source": "implementation/butler-core/workspace/docs/email.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/ingest-and-inbox.md",
+          "source": "implementation/butler-core/workspace/docs/ingest-and-inbox.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/markview.md",
+          "source": "implementation/butler-core/workspace/docs/markview.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/news-video.md",
+          "source": "implementation/butler-core/workspace/docs/news-video.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/docs/research-pipeline.md",
+          "source": "implementation/butler-core/workspace/docs/research-pipeline.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/AGENTS.md",
+          "source": "implementation/butler-core/workspace/AGENTS.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/CLAUDE.md",
+          "source": "implementation/butler-core/workspace/CLAUDE.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/IDENTITY.md",
+          "source": "implementation/butler-core/workspace/IDENTITY.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/SOUL.md",
+          "source": "implementation/butler-core/workspace/SOUL.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/policies/cost.yaml",
+          "source": "implementation/butler-core/workspace/policies/cost.yaml",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/policies/safety.yaml",
+          "source": "implementation/butler-core/workspace/policies/safety.yaml",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/policies/write.yaml",
+          "source": "implementation/butler-core/workspace/policies/write.yaml",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/skills/news-video/SKILL.md",
+          "source": "implementation/news-video/skills/news-video/SKILL.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/config/model-catalog.json",
+          "source": "implementation/butler-core/workspace/config/model-catalog.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/deploy/ai.openclaw.tg-userbot.plist",
+          "source": "implementation/butler-core/workspace/deploy/ai.openclaw.tg-userbot.plist.template",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/scripts/news-video-event-monitor.sh",
+          "source": "implementation/butler-core/workspace/scripts/news-video-event-monitor.sh",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/ROUTING.md",
+          "source": "implementation/butler-core/workspace/state/ROUTING.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/research-categories.json",
+          "source": "implementation/butler-core/workspace/state/research-categories.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/backburner-worker-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/backburner-worker-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/curate-worker-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/curate-worker-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/deep-research-worker-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/deep-research-worker-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/news-digest-worker-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/news-digest-worker-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/inbox/classifier-worker-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/inbox/classifier-worker-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/news-video-worker-prompt.txt",
+          "source": "implementation/news-video/state/news-video-worker-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/news-video-daily-cron-prompt.txt",
+          "source": "implementation/news-video/state/news-video-daily-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/news-video-evening-cron-prompt.txt",
+          "source": "implementation/news-video/state/news-video-evening-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/project-digest-daily-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/project-digest-daily-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/daily-analysis-morning-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/daily-analysis-morning-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/daily-analysis-evening-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/daily-analysis-evening-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/news-digest-morning-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/news-digest-morning-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/news-digest-evening-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/news-digest-evening-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/research-curate-daily-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/research-curate-daily-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/deep-research-daily-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/deep-research-daily-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/inbox-classify-noon-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/inbox-classify-noon-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/inbox-classify-evening-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/inbox-classify-evening-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-butler/state/semantic-reindex-nightly-cron-prompt.txt",
+          "source": "implementation/butler-core/workspace/state/semantic-reindex-nightly-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        }
+      ],
+      "managed_dirs": [
+        {
+          "path": ".openclaw/workspace-butler/bin",
+          "scan_mode": "code"
+        },
+        {
+          "path": ".openclaw/workspace-butler/lib",
+          "scan_mode": "code"
+        },
+        {
+          "path": ".openclaw/workspace-butler/docs",
+          "scan_mode": "strict"
+        },
+        {
+          "path": ".openclaw/workspace-butler/policies",
+          "scan_mode": "strict"
+        },
+        {
+          "path": ".openclaw/workspace-butler/schemas",
+          "scan_mode": "strict"
+        },
+        {
+          "path": ".openclaw/workspace-butler/scripts",
+          "scan_mode": "code"
+        },
+        {
+          "path": ".openclaw/workspace-butler/skills/news-video",
+          "scan_mode": "strict"
+        },
+        {
+          "path": ".openclaw/workspace-butler/deploy",
+          "scan_mode": "strict"
+        },
+        {
+          "path": ".openclaw/workspace-butler/state",
+          "scan_mode": "prompts_and_backups"
+        },
+        {
+          "path": ".openclaw/workspace-butler/state/inbox",
+          "scan_mode": "prompts_and_backups"
+        }
+      ],
+      "preserved_private_paths": [
+        ".openclaw/workspace-butler/USER.md",
+        ".openclaw/workspace-butler/LESSONS.md",
+        ".openclaw/workspace-butler/config/ai-settings.json",
+        ".openclaw/workspace-butler/config/mcporter.json",
+        ".openclaw/workspace-butler/state/ingest-sources.json",
+        ".openclaw/workspace-butler/state/youtube-destination.json",
+        ".openclaw/workspace-butler/state/*.db",
+        ".openclaw/workspace-butler/state/*.sqlite3",
+        ".openclaw/workspace-butler/state/*.sqlite3-*",
+        ".openclaw/workspace-butler/credentials",
+        ".openclaw/workspace-butler/runs",
+        ".openclaw/workspace-butler/logs",
+        ".openclaw/workspace-butler/memory",
+        ".openclaw/workspace-butler/backups",
+        ".openclaw/workspace-butler/assets",
+        ".openclaw/openclaw.json"
+      ],
+      "repo_watch_prefixes": [
+        "implementation/butler-core/workspace",
+        "implementation/news-video/bin",
+        "implementation/news-video/lib",
+        "implementation/news-video/schemas",
+        "implementation/news-video/skills",
+        "implementation/news-video/state",
+        "implementation/news-video/edition.json"
+      ],
+      "cron_jobs": [
+        {
+          "agent_id": "butler",
+          "name": "news-video-morning",
+          "prompt_target": ".openclaw/workspace-butler/state/news-video-daily-cron-prompt.txt",
+          "prompt_source": "implementation/news-video/state/news-video-daily-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "news-video-evening",
+          "prompt_target": ".openclaw/workspace-butler/state/news-video-evening-cron-prompt.txt",
+          "prompt_source": "implementation/news-video/state/news-video-evening-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "project-digest-daily",
+          "prompt_target": ".openclaw/workspace-butler/state/project-digest-daily-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/project-digest-daily-cron-prompt.txt",
+          "template": false
+        },
+        {
+          "agent_id": "butler",
+          "name": "daily-analysis-morning",
+          "prompt_target": ".openclaw/workspace-butler/state/daily-analysis-morning-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/daily-analysis-morning-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "daily-analysis-evening",
+          "prompt_target": ".openclaw/workspace-butler/state/daily-analysis-evening-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/daily-analysis-evening-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "news-digest-morning",
+          "prompt_target": ".openclaw/workspace-butler/state/news-digest-morning-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/news-digest-morning-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "news-digest-evening",
+          "prompt_target": ".openclaw/workspace-butler/state/news-digest-evening-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/news-digest-evening-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "research-curate-daily",
+          "prompt_target": ".openclaw/workspace-butler/state/research-curate-daily-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/research-curate-daily-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "deep-research-daily",
+          "prompt_target": ".openclaw/workspace-butler/state/deep-research-daily-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/deep-research-daily-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "inbox-classify-noon",
+          "prompt_target": ".openclaw/workspace-butler/state/inbox-classify-noon-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/inbox-classify-noon-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "inbox-classify-evening",
+          "prompt_target": ".openclaw/workspace-butler/state/inbox-classify-evening-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/inbox-classify-evening-cron-prompt.txt",
+          "template": true
+        },
+        {
+          "agent_id": "butler",
+          "name": "semantic-reindex-nightly",
+          "prompt_target": ".openclaw/workspace-butler/state/semantic-reindex-nightly-cron-prompt.txt",
+          "prompt_source": "implementation/butler-core/workspace/state/semantic-reindex-nightly-cron-prompt.txt",
+          "template": false
+        }
+      ]
+    },
+    "bamberg-edition": {
+      "command": "implementation/deploy/bin/deploy-bamberg-edition",
+      "description": "Bamberg News edition.json, scripts, libraries, workspace instructions, source policy, prompts, and both Bamberg OpenClaw cron jobs.",
+      "assets": [
+        {
+          "target": ".openclaw/workspace-bamberg-news/edition.json",
+          "source": "implementation/bamberg-news/edition.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/AGENTS.md",
+          "source": "implementation/bamberg-news/AGENTS.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": true
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/IDENTITY.md",
+          "source": "implementation/bamberg-news/IDENTITY.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/SOUL.md",
+          "source": "implementation/bamberg-news/SOUL.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/USER.md",
+          "source": "implementation/bamberg-news/USER.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/sources.json",
+          "source": "implementation/bamberg-news/sources.json",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/bin/bamberg-broll",
+          "source": "implementation/bamberg-news/bin/bamberg-broll",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/bin/bamberg-collect",
+          "source": "implementation/bamberg-news/bin/bamberg-collect",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/bin/bamberg-map",
+          "source": "implementation/bamberg-news/bin/bamberg-map",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/bin/bamberg-news",
+          "source": "implementation/bamberg-news/bin/bamberg-news",
+          "kind": "file",
+          "mode": "0755",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/lib/__init__.py",
+          "source": "implementation/bamberg-news/lib/__init__.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/lib/bamberg_broll.py",
+          "source": "implementation/bamberg-news/lib/bamberg_broll.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/lib/bamberg_maps.py",
+          "source": "implementation/bamberg-news/lib/bamberg_maps.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/lib/bamberg_news.py",
+          "source": "implementation/bamberg-news/lib/bamberg_news.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/lib/bamberg_sources.py",
+          "source": "implementation/bamberg-news/lib/bamberg_sources.py",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/skills/bamberg-news/SKILL.md",
+          "source": "implementation/bamberg-news/skills/bamberg-news/SKILL.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/state/audience-profile.md",
+          "source": "implementation/bamberg-news/state/audience-profile.md",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/state/bamberg-news-worker-prompt.txt",
+          "source": "implementation/bamberg-news/state/bamberg-news-worker-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/state/bamberg-news-morning-cron-prompt.txt",
+          "source": "implementation/bamberg-news/state/bamberg-news-morning-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        },
+        {
+          "target": ".openclaw/workspace-bamberg-news/state/bamberg-news-evening-cron-prompt.txt",
+          "source": "implementation/bamberg-news/state/bamberg-news-evening-cron-prompt.txt",
+          "kind": "file",
+          "mode": "0644",
+          "template": false
+        }
+      ],
+      "managed_dirs": [
+        {
+          "path": ".openclaw/workspace-bamberg-news/bin",
+          "scan_mode": "code"
+        },
+        {
+          "path": ".openclaw/workspace-bamberg-news/lib",
+          "scan_mode": "code"
+        },
+        {
+          "path": ".openclaw/workspace-bamberg-news/skills/bamberg-news",
+          "scan_mode": "strict"
+        },
+        {
+          "path": ".openclaw/workspace-bamberg-news/state",
+          "scan_mode": "prompts_and_backups"
+        }
+      ],
+      "preserved_private_paths": [
+        ".openclaw/workspace-bamberg-news/credentials",
+        ".openclaw/workspace-bamberg-news/credentials/youtube",
+        ".openclaw/workspace-bamberg-news/state/youtube-destination.json",
+        ".openclaw/workspace-bamberg-news/runs",
+        ".openclaw/workspace-bamberg-news/logs",
+        ".openclaw/workspace-bamberg-news/memory",
+        ".openclaw/workspace-bamberg-news/backups",
+        ".openclaw/workspace-bamberg-news/assets",
+        ".openclaw/openclaw.json"
+      ],
+      "repo_watch_prefixes": [
+        "implementation/bamberg-news/bin",
+        "implementation/bamberg-news/lib",
+        "implementation/bamberg-news/skills",
+        "implementation/bamberg-news/state",
+        "implementation/bamberg-news/AGENTS.md",
+        "implementation/bamberg-news/IDENTITY.md",
+        "implementation/bamberg-news/SOUL.md",
+        "implementation/bamberg-news/USER.md",
+        "implementation/bamberg-news/edition.json",
+        "implementation/bamberg-news/sources.json"
+      ],
+      "cron_jobs": [
+        {
+          "agent_id": "bamberg-news",
+          "name": "bamberg-news-morning",
+          "prompt_target": ".openclaw/workspace-bamberg-news/state/bamberg-news-morning-cron-prompt.txt",
+          "prompt_source": "implementation/bamberg-news/state/bamberg-news-morning-cron-prompt.txt",
+          "template": false
+        },
+        {
+          "agent_id": "bamberg-news",
+          "name": "bamberg-news-evening",
+          "prompt_target": ".openclaw/workspace-bamberg-news/state/bamberg-news-evening-cron-prompt.txt",
+          "prompt_source": "implementation/bamberg-news/state/bamberg-news-evening-cron-prompt.txt",
+          "template": false
+        }
+      ]
+    }
+  }
+}

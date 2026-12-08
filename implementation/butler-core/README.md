@@ -111,8 +111,22 @@ make build PYTHON="$PWD/.venv/bin/python"
 ```
 
 The build creates the Swift launcher and Python wheel under `build/`.
-[deploy.py](deploy.py) manages the configured private installation; review its settings
-before deploying.
+
+## Production deployment
+
+Production deployments, status checks, and read-only drift verification use the canonical
+commands documented in [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md):
+
+- **`implementation/deploy/bin/deploy-butler-core`** — deploys the Butler Core daemon,
+  `.venv` wheel (`BUILD_COMMIT`), `ButlerCore.app`, `bin/butler-core`, workspace client/rules,
+  OpenClaw bridge files, `runtime.json`, and staged `config-generated.json` (policy config
+  activation remains a separate explicit owner action via `butler-core admin activate`).
+- **`implementation/deploy/bin/deploy-shared-assets`** — deploys Butler workspace CLIs,
+  libraries, docs, policies, prompts, shared `news_video.py`, and Butler's 12 OpenClaw cron
+  jobs.
+
+Legacy [deploy.py](deploy.py) is retained only for helper functions imported by tests and
+must not be used directly for production releases.
 
 ## Local files
 
