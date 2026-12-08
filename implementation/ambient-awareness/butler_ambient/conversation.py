@@ -60,6 +60,7 @@ HEARING_ACK = "Да, Борис, я вас слышу."
 GENERAL = "general"
 GENERAL_OWNER_REQUIRED = ("Это доступно только подтверждённому владельцу. "
                           "Пока могу ответить на общий вопрос.")
+DEFAULT_PAUSED_IDLE_UNLOAD_SECONDS = 1800  # BUG-042: release idle speech/model workers after 30 min paused
 
 
 from .attention import BUSY, CAUSE_TEXT, ENGAGED
@@ -240,7 +241,19 @@ class Conversation:
         self.timings = {}
         self.last_response_timings = {}
         self.turn_started = None
-        self.readiness = {"model": "loading", "vision": "loading", "voice": "loading", "asr": "loading" if self.transcriber.available else "cold-cli"}
+        now = service.clock()
+        self.last_activity_at = now
+        initially_enabled = bool(getattr(getattr(service, "gate", None), "enabled", False))
+        self.paused_since = None if initially_enabled else now
+        self.workers_unloaded = (not initially_enabled) and self._paused_idle_unload_seconds() > 0
+        self.warm_wake = threading.Event()
+        initial_state = "idle" if self.workers_unloaded else "loading"
+        self.readiness = {
+            "model": initial_state,
+            "vision": initial_state,
+            "voice": "idle" if (self.workers_unloaded or self.store.get("voice_enabled", False) is not True) else "loading",
+            "asr": initial_state if self.transcriber.available else "cold-cli",
+        }
         self.warm_thread = None
         self.worker_request = None
         self.worker_write_lock = threading.Lock()
@@ -270,6 +283,7 @@ class Conversation:
         """A fixed local repair clarification, independent of the dialogue model."""
         if not self.ready or not self.service.voice_gate.permits(self.service.clock()): return False
         if self.notice_thread is not None and self.notice_thread.is_alive(): return False
+        self.note_activity()
         token = threading.Event()
         self.token = token
         generation = self.service.voice_gate.generation
@@ -440,6 +454,7 @@ class Conversation:
                     "last_completed_source": self.last_completed_source, "last_cancel_reason": self.last_cancel_reason,
                     "delivery": dict(self.delivery),
                     "timings": dict(self.timings), "last_response_timings": dict(self.last_response_timings), "readiness": dict(self.readiness),
+                    "workers_unloaded": bool(self.workers_unloaded),
                     "inference": inference_status(getattr(self.model, 'diagnostic', None)),
                     "recognizer": {"mode": "resident" if self.transcriber.available else "cold-cli",
                                    "phantoms_dropped": getattr(getattr(self.transcriber, "resident", self.transcriber), "phantoms_dropped", 0),
@@ -480,22 +495,189 @@ class Conversation:
             self._permitted(token, generation)
             action(*args)
 
-    def _warm(self):
-        while not self.ended.is_set():
-            try:
-                if self.transcriber.available:
-                    self.transcriber.warm()
-                    self.readiness["asr"] = "ready"
-                if self.readiness["model"] != "ready":
-                    self.model.warm()
-                    self.readiness["model"] = "ready"
-                if self.readiness["vision"] != "ready":
-                    if self.vision_model.model != self.model.model: self.vision_model.warm()
-                    self.readiness["vision"] = "ready"
+    def _paused_idle_unload_seconds(self):
+        value = self.config.get("paused_idle_unload_seconds", DEFAULT_PAUSED_IDLE_UNLOAD_SECONDS)
+        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return float(DEFAULT_PAUSED_IDLE_UNLOAD_SECONDS)
+        return float(value) if value > 0 else 0.0
+
+    def note_activity(self, *, now=None):
+        """Record speech/dialogue/dictation activity so paused idle unload resets its grace window."""
+        self.last_activity_at = self.service.clock() if now is None else now
+
+    def wake_warm(self):
+        """Wake the readiness loop immediately instead of waiting for the 5-second interval."""
+        self.warm_wake.set()
+
+    def on_observation_toggled(self, enabled, *, now=None):
+        """Track pause/resume transitions for paused-idle worker unloading."""
+        current = self.service.clock() if now is None else now
+        if enabled:
+            self.paused_since = None
+            self.workers_unloaded = False
+            self.note_activity(now=current)
+            self.warm_wake.set()
+        elif self.paused_since is None:
+            self.paused_since = current
+
+    def _transcriber_resident(self):
+        process = getattr(self.transcriber, "process", None)
+        if process is None:
+            return False
+        poll = getattr(process, "poll", None)
+        return poll() is None if callable(poll) else True
+
+    def _workers_in_use(self):
+        if self.busy or self.turn_active or self.worker_busy:
+            return True
+        if self.notice_thread is not None and self.notice_thread.is_alive():
+            return True
+        dictation = getattr(self.service, "dictation", None)
+        if dictation is not None:
+            state = getattr(dictation, "state", None)
+            capture = getattr(dictation, "capture", None)
+            if state == "listening":
+                return True
+            if capture is not None:
+                thread = getattr(capture, "thread", None)
+                if isinstance(thread, threading.Thread) and thread.is_alive():
+                    return True
+                if state not in {"done", "failed"}:
+                    return True
+        for target in (self.model, self.vision_model, getattr(self.service, "analyzer", None)):
+            ops = getattr(target, "operations", None)
+            if isinstance(ops, set) and bool(ops):
+                return True
+        transcriber_ops = getattr(self.transcriber, "operations", None)
+        if isinstance(transcriber_ops, dict) and bool(transcriber_ops):
+            return True
+        in_flight = getattr(self.transcriber, "_in_flight", 0)
+        if isinstance(in_flight, int) and not isinstance(in_flight, bool) and in_flight > 0:
+            return True
+        history_job = getattr(getattr(self.service, "history_summaries", None), "job", None)
+        if isinstance(history_job, dict) and history_job.get("state") == "working":
+            return True
+        return False
+
+    def _stop_voice_worker_if_idle(self):
+        if not self.output_lock.acquire(blocking=False):
+            return False
+        process = None
+        try:
+            if self.worker_busy or self.busy or self.turn_active:
+                return False
+            process, self.worker = self.worker, None
+            self.warmed_profile = None
+        finally:
+            self.output_lock.release()
+        if process is not None:
+            if process.poll() is None:
+                process.terminate()
+            reap = getattr(process, "communicate", None)
+            if callable(reap):
+                try:
+                    reap(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    reap()
+                except (OSError, ValueError):
+                    pass
+            else:
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        return True
+
+    def unload_idle_workers(self):
+        """Release speech and local model workers while observation is paused and idle."""
+        if self._workers_in_use():
+            return False
+        need_initial_unload = not self.workers_unloaded
+        asr_resident = self._transcriber_resident()
+        all_unloaded = True
+        if self.transcriber.available and (need_initial_unload or asr_resident or self.readiness.get("asr") == "ready"):
+            unload_asr = getattr(self.transcriber, "unload", None)
+            if callable(unload_asr):
+                if unload_asr() is False:
+                    all_unloaded = False
+                else:
+                    self.readiness["asr"] = "idle"
+        if need_initial_unload or self.readiness.get("model") == "ready":
+            unload_model = getattr(self.model, "unload", None)
+            if callable(unload_model):
+                ops = getattr(self.model, "operations", None)
+                if isinstance(ops, set) and bool(ops):
+                    all_unloaded = False
+                else:
+                    unload_model()
+                    self.readiness["model"] = "idle"
+            else:
+                self.readiness["model"] = "idle"
+        if need_initial_unload or self.readiness.get("vision") == "ready":
+            if getattr(self.vision_model, "model", None) != getattr(self.model, "model", None):
+                unload_vision = getattr(self.vision_model, "unload", None)
+                if callable(unload_vision):
+                    ops = getattr(self.vision_model, "operations", None)
+                    analyzer_ops = getattr(getattr(self.service, "analyzer", None), "operations", None)
+                    if (isinstance(ops, set) and bool(ops)) or (isinstance(analyzer_ops, set) and bool(analyzer_ops)):
+                        all_unloaded = False
+                    else:
+                        unload_vision()
+                        self.readiness["vision"] = "idle"
+                else:
+                    self.readiness["vision"] = "idle"
+            else:
+                self.readiness["vision"] = "idle"
+        if need_initial_unload or self.worker is not None or self.readiness.get("voice") == "ready":
+            if not self._stop_voice_worker_if_idle():
+                all_unloaded = False
+            else:
+                self.readiness["voice"] = "idle"
+        if all_unloaded:
+            self.workers_unloaded = True
+        return all_unloaded
+
+    def _warm_step(self):
+        if self.ended.is_set():
+            return
+        now = self.service.clock()
+        enabled = bool(getattr(getattr(self.service, "gate", None), "enabled", False))
+        unload_after = self._paused_idle_unload_seconds()
+        if not enabled and unload_after > 0:
+            if self.paused_since is None:
+                self.paused_since = now
+            idle_since = max(self.paused_since, self.last_activity_at)
+            if now - idle_since >= unload_after:
+                if (not self.workers_unloaded
+                        or self._transcriber_resident()
+                        or self.worker is not None
+                        or self.readiness.get("model") == "ready"
+                        or self.readiness.get("vision") == "ready"
+                        or self.readiness.get("voice") == "ready"):
+                    self.unload_idle_workers()
+            return
+        if enabled:
+            self.paused_since = None
+            self.workers_unloaded = False
+        try:
+            if self.transcriber.available:
+                self.transcriber.warm()
+                self.readiness["asr"] = "ready"
+            if self.readiness["model"] != "ready":
+                self.model.warm()
+                self.readiness["model"] = "ready"
+            if self.readiness["vision"] != "ready":
+                if self.vision_model.model != self.model.model: self.vision_model.warm()
+                self.readiness["vision"] = "ready"
+            if self.store.get("voice_enabled", False) is True:
                 if self.worker is None or self.worker.poll() is not None or self.warmed_profile != self.store.get("voice_profile"):
                     with self.output_lock:
+                        if self.ended.is_set() or (unload_after > 0 and not getattr(getattr(self.service, "gate", None), "enabled", False)):
+                            return
                         self._ensure_worker(self.ended)
-                        # Fixed synthetic material only, including when paused.
+                        # Fixed synthetic material only.
                         # It primes MLX kernels and the chosen synthetic reference.
                         process = self.worker
                         self._write_worker(process, {"profile": self.store.get("voice_profile", "baritone"), "text": "Готов."})
@@ -520,9 +702,18 @@ class Conversation:
                             destination.chmod(0o600)
                         self.readiness["voice"] = "ready"
                         self.warmed_profile = self.store.get("voice_profile")
-            except Exception:
-                self.readiness["voice"] = "unavailable"
-            self.ended.wait(5)
+            elif self.worker is None or self.worker.poll() is not None:
+                self.readiness["voice"] = "idle"
+        except Exception:
+            self.readiness["voice"] = "unavailable"
+
+    def _warm(self):
+        while not self.ended.is_set():
+            self.warm_wake.clear()
+            self._warm_step()
+            if self.ended.is_set():
+                break
+            self.warm_wake.wait(5)
 
     def _output_path(self, value):
         if not isinstance(value, str): raise ValueError("missing local audio")
@@ -536,6 +727,7 @@ class Conversation:
         with self.service.lock:
             if not self.ready or not self.service.voice_gate.permits(self.service.clock()):
                 raise ValueError("voice check needs current dialogue permission and ready audio")
+            self.note_activity()
             self.cancel()
             self.token = threading.Event()
             fixture = "voice-latency-check.wav" if benchmark else "voice-check.wav"
@@ -591,6 +783,7 @@ class Conversation:
         return self.reply_in_progress or (self.state == "thinking" and self.phase in {"transcription", "address", "awaiting-continuation"})
 
     def _turn(self, *args, **kwargs):
+        self.note_activity()
         self.token = args[1]
         self.general_token = None
         self.turn_active = True
@@ -600,6 +793,7 @@ class Conversation:
             if self.state in {"thinking", "speaking", "synthesizing"}: self.state = "ready"
 
     def _general_turn(self, *args, **kwargs):
+        self.note_activity()
         self.token = args[1]
         self.general_token = self.token
         source = args[4] if len(args) > 4 and isinstance(args[4], str) else ''
@@ -696,6 +890,8 @@ class Conversation:
             except (OSError, ValueError): pass
         if self.worker is not None and stop_worker:
             process, self.worker = self.worker, None
+            self.warmed_profile = None
+            self.readiness["voice"] = "idle"
             if process.poll() is None:
                 process.terminate()
             def reap():
@@ -706,9 +902,12 @@ class Conversation:
 
     def stop(self):
         self.ended.set()
+        self.warm_wake.set()
         self.cancel(stop_worker=True)
         self.dialogue.stop()
         self.transcriber.stop()
+        if self.warm_thread is not None and self.warm_thread is not threading.current_thread():
+            self.warm_thread.join(timeout=3)
         if self.thread is not None:
             self.thread.join(timeout=3)
         if self.notice_thread is not None and self.notice_thread is not threading.current_thread():
@@ -850,6 +1049,7 @@ class Conversation:
         return process
 
     def speak(self, text, token, generation, *, prefix=""):
+        self.note_activity()
         from .dialogue import TextStream
         chunks = TextStream().feed(text, final=True)
         if not chunks: raise ValueError('empty spoken text')
@@ -998,6 +1198,7 @@ class Conversation:
             if self.busy or self._general_live():
                 from .delivery import TransportBusy
                 raise TransportBusy("conversation in progress")
+            self.note_activity()
             if self.visible_mode == GENERAL: self.last_heard = self.last_reply = ""
             self.visible_mode = "private"
             self.state = "thinking"
@@ -1279,6 +1480,7 @@ class Conversation:
             output = self.dialogue.claim_output(include_notices=attention is None or attention.state(self.service.clock()) != BUSY)
             status = None if output else self.dialogue.work_notice()
             if output is None and status is None: return
+            self.note_activity()
             self.state, self.phase = 'thinking', 'reply'
         request, text = (output[0], output[1]) if output else status
         sequence = output[2] if output else None

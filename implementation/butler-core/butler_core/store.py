@@ -110,6 +110,12 @@ MIGRATIONS = [
       exported_id TEXT, asked_at REAL, answer TEXT, confirmed_at REAL);
     CREATE INDEX lessons_status ON lessons(status);
     """,
+    # 5: indexes for growing reconciliation, task history and cron accounting tables (BUG-028)
+    """
+    CREATE INDEX IF NOT EXISTS reconciliations_operation ON reconciliations(operation, at);
+    CREATE INDEX IF NOT EXISTS task_history_task ON task_history(task);
+    CREATE INDEX IF NOT EXISTS cron_runs_job_status ON cron_runs(job, status);
+    """,
 ]
 
 

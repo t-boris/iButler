@@ -88,9 +88,20 @@ class VaultAdapter(Adapter):
             payload = json.loads(result.stdout)
         except ValueError:
             return UNKNOWN, {"reason": "vault check answered without a record"}
+        if not isinstance(payload, dict):
+            return UNKNOWN, {"reason": "vault check answered without a record"}
         if payload.get("applied"):
             return DONE, {"receipt": f"vault:{params.get('kind')}:{params.get('rel_path')}@reconciled",
                           "result": {"path": params.get("rel_path"), "evidence": "content present"}}
+        # BUG-044: a full-content write whose target no longer matches either the spec or its pre-image
+        # is unknown, never NOT_DONE — retrying would overwrite a later edit with stale content.
+        if payload.get("unknown") or payload.get("pre_image_matches") is False:
+            reason = str(payload.get("reason") or "").strip() or "vault target no longer matches pre-image"
+            return UNKNOWN, {"reason": reason[:160]}
+        # Defense-in-depth while lib/vault.py is still unpatched: never retry a full-file edit without
+        # pre-image confirmation.
+        if params.get("kind") == "edit" and payload.get("pre_image_matches") is not True:
+            return UNKNOWN, {"reason": "vault edit target does not match spec and pre-image was not verified"}
         return NOT_DONE, {}
 
 

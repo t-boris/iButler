@@ -42,6 +42,9 @@ SIGNALS = {"full_pause": "full_pause", "pause": "pause", "mute": "mute", "cancel
            "consent_revoked": "consent_revoked", "ignored_initiative": "ignored_initiative"}
 ANALYSIS_INTERVAL = 6 * 3600
 COMPLIANCE_INTERVAL = 24 * 3600
+BOOTSTRAP_INTERVAL = 24 * 3600
+DECAY_INTERVAL = 7 * 24 * 3600
+DECAY_DAYS = 30
 QUESTIONS_PER_WEEK = 2
 VIOLATION_ALARM = 3
 OLLAMA = ("127.0.0.1", 11434)
@@ -117,10 +120,12 @@ def local_model(prompt, model="qwen3.5:9b", timeout=120):
 
 
 class System3:
-    def __init__(self, core, *, model=local_model, workspace=None, lesson_cli=None, clock=time.time, zone="America/Chicago"):
+    def __init__(self, core, *, model=local_model, workspace=None, lesson_cli=None, bootstrap_cli=None,
+                 clock=time.time, zone="America/Chicago"):
         self.core, self.model, self.clock = core, model, clock
         self.workspace = Path(workspace) if workspace else Path.home() / ".openclaw/workspace-butler"
         self.lesson_cli = Path(lesson_cli) if lesson_cli else self.workspace / "bin/butler-lesson"
+        self.bootstrap_cli = Path(bootstrap_cli) if bootstrap_cli else self.workspace / "bin/butler-bootstrap"
         self.zone = ZoneInfo(zone)
         self.summaries = Path(core.root) / "feedback-summaries.jsonl"
 
@@ -129,6 +134,10 @@ class System3:
     def settings(self):
         _, content = self.core.config.active()
         return (content or {}).get("system3", {})
+
+    def _setting(self, key, default, cast=float):
+        value = self.settings().get(key)
+        return default if value is None else cast(value)
 
     def enabled(self):
         _, content = self.core.config.active()
@@ -140,7 +149,7 @@ class System3:
         now = self.clock()
         result = {}
         last = self.core.store.meta("system3_analysed")
-        if last is None or now - float(last) >= self.settings().get("analysis_interval", ANALYSIS_INTERVAL):
+        if last is None or now - float(last) >= self._setting("analysis_interval", ANALYSIS_INTERVAL):
             result["analysis"] = self.analyse(now)
             if not result["analysis"].get("deferred"):
                 self.core.store.set_meta("system3_analysed", now)
@@ -148,7 +157,81 @@ class System3:
         if last is None or now - float(last) >= COMPLIANCE_INTERVAL:
             result["compliance"] = self.compliance(now)
             self.core.store.set_meta("system3_checked", now)
+        decay_failed = False
+        bootstrap_attempted = False
+        last_decay = self.core.store.meta("system3_decay_at")
+        if self.lesson_cli.is_file() and (last_decay is None or now - float(last_decay) >= self._setting("decay_interval", DECAY_INTERVAL)):
+            decay_result = self.decay_lessons(now)
+            result["decay"] = decay_result
+            if decay_result.get("ran"):
+                self.core.store.set_meta("system3_decay_at", now)
+                if decay_result.get("refreshed"):
+                    self.core.store.set_meta("system3_bootstrap_at", now)
+                    bootstrap_attempted = True
+                elif decay_result.get("refresh_error"):
+                    bootstrap_attempted = True
+            elif decay_result.get("error"):
+                decay_failed = True
+        last_bootstrap = self.core.store.meta("system3_bootstrap_at")
+        if (not bootstrap_attempted and self.bootstrap_cli.is_file()
+                and (last_bootstrap is None or now - float(last_bootstrap) >= self._setting("bootstrap_interval", BOOTSTRAP_INTERVAL))):
+            bootstrap_result = self.refresh_context(now, clear_alarm=not decay_failed)
+            result["bootstrap"] = bootstrap_result
+            if bootstrap_result.get("ran"):
+                self.core.store.set_meta("system3_bootstrap_at", now)
         return result
+
+    # -- deterministic maintenance (BUG-037) ----------------------------------------------
+
+    def refresh_context(self, now=None, *, clear_alarm=True):
+        """Zero-token deterministic rebuild of CURRENT-CONTEXT.md via ``butler-bootstrap``."""
+        now = self.clock() if now is None else now
+        if not self.bootstrap_cli.is_file():
+            return {"ran": False, "reason": "cli_missing"}
+        try:
+            done = subprocess.run([str(self.bootstrap_cli)], capture_output=True, text=True,
+                                  timeout=60, cwd=str(self.workspace))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            detail = f"butler-bootstrap failed: {type(error).__name__}: {error}"
+            self.core.diagnostics.raise_alarm("system3:maintenance", detail)
+            return {"ran": False, "error": detail}
+        if done.returncode:
+            snippet = (done.stderr or done.stdout or "").strip()[-200:]
+            detail = f"butler-bootstrap exit {done.returncode}: {snippet}" if snippet else f"butler-bootstrap exit {done.returncode}"
+            self.core.diagnostics.raise_alarm("system3:maintenance", detail)
+            return {"ran": False, "error": detail}
+        if clear_alarm:
+            self.core.diagnostics.clear_alarm("system3:maintenance")
+        self.core.diagnostics.record("system3.context_refreshed", {"at": now})
+        return {"ran": True}
+
+    def decay_lessons(self, now=None, days=None):
+        """Zero-token deterministic stale-lesson decay followed by a context refresh."""
+        now = self.clock() if now is None else now
+        days = self._setting("decay_days", DECAY_DAYS, int) if days is None else int(days)
+        if not self.lesson_cli.is_file():
+            return {"ran": False, "reason": "cli_missing"}
+        try:
+            done = subprocess.run([str(self.lesson_cli), "decay", "--days", str(days)],
+                                  capture_output=True, text=True, timeout=60, cwd=str(self.workspace))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            detail = f"butler-lesson decay failed: {type(error).__name__}: {error}"
+            self.core.diagnostics.raise_alarm("system3:maintenance", detail)
+            return {"ran": False, "error": detail}
+        if done.returncode:
+            snippet = (done.stderr or done.stdout or "").strip()[-200:]
+            detail = f"butler-lesson decay exit {done.returncode}: {snippet}" if snippet else f"butler-lesson decay exit {done.returncode}"
+            self.core.diagnostics.raise_alarm("system3:maintenance", detail)
+            return {"ran": False, "error": detail}
+        refreshed = self.refresh_context(now)
+        if refreshed.get("reason") == "cli_missing":
+            self.core.diagnostics.clear_alarm("system3:maintenance")
+        self.core.diagnostics.record("system3.lessons_decayed",
+                                     {"at": now, "days": days, "refreshed": bool(refreshed.get("ran"))})
+        outcome = {"ran": True, "days": days, "refreshed": bool(refreshed.get("ran"))}
+        if refreshed.get("error"):
+            outcome["refresh_error"] = refreshed["error"]
+        return outcome
 
     # -- analysis -------------------------------------------------------------------------
 
@@ -371,5 +454,12 @@ class System3:
 
     def snapshot(self):
         counts = {r[0]: r[1] for r in self.core.store.query("SELECT status, COUNT(*) FROM lessons GROUP BY status")}
-        return {"enabled": self.enabled(), "lessons": counts, "unanalysed": len(self.core.feedback.list(unanalysed=True, limit=500)),
+        info = {"enabled": self.enabled(), "lessons": counts, "unanalysed": len(self.core.feedback.list(unanalysed=True, limit=500)),
                 "last_analysis": self.core.store.meta("system3_analysed"), "last_check": self.core.store.meta("system3_checked")}
+        last_bootstrap = self.core.store.meta("system3_bootstrap_at")
+        if last_bootstrap is not None:
+            info["last_bootstrap"] = last_bootstrap
+        last_decay = self.core.store.meta("system3_decay_at")
+        if last_decay is not None:
+            info["last_decay"] = last_decay
+        return info

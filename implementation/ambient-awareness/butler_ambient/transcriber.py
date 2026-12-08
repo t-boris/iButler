@@ -93,8 +93,9 @@ class ResidentWhisper:
         self.port = None
         self.path = "/" + uuid.uuid4().hex
         self.lock = threading.RLock()
-        self.start_lock = threading.Lock()
+        self.start_lock = threading.RLock()
         self.operations = {}
+        self._in_flight = 0
         self.ended = threading.Event()
 
     @property
@@ -147,29 +148,55 @@ class ResidentWhisper:
                     except OSError: pass
                 conn.close()
 
+    def unload(self):
+        """Release the resident whisper-server while idle; future warm()/transcribe() restarts it."""
+        with self.start_lock:
+            with self.lock:
+                if self.operations or self._in_flight > 0:
+                    return False
+            process = self.process
+            self.process = None
+            self.port = None
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            return True
+
     def stop(self):
         self.ended.set()
         self.cancel()
         with self.start_lock:
-            if self.process is not None and self.process.poll() is None:
-                self.process.terminate()
-                try: self.process.wait(timeout=3)
-                except subprocess.TimeoutExpired: self.process.kill(); self.process.wait()
+            process = self.process
+            self.process = None
+            self.port = None
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try: process.wait(timeout=3)
+                except subprocess.TimeoutExpired: process.kill(); process.wait()
 
     def transcribe(self, data, token=None, *, scope=None):
         if token is not None and token.is_set(): raise RuntimeError("ASR cancelled")
         if not data.startswith(b"RIFF") or len(data) > 32_000 * 90 + 4096: raise ValueError("invalid WAV")
-        self.warm()
-        boundary = uuid.uuid4().hex
-        # No temperature fallback: a decoder that fails returns nothing instead of an invented phrase.
-        fields = {"response_format": "verbose_json", "language": self.language, "no_context": "true",
-                  "temperature": "0.0", "temperature_inc": "0.0"}
-        body = b"".join((f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n').encode()
-                        for key, value in fields.items())
-        body += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="utterance.wav"\r\n'
-                 'Content-Type: audio/wav\r\n\r\n').encode() + data + f'\r\n--{boundary}--\r\n'.encode()
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        with self.start_lock:
+            self.warm()
+            port = self.port
+            with self.lock:
+                self._in_flight += 1
+        conn = None
         try:
+            boundary = uuid.uuid4().hex
+            # No temperature fallback: a decoder that fails returns nothing instead of an invented phrase.
+            fields = {"response_format": "verbose_json", "language": self.language, "no_context": "true",
+                      "temperature": "0.0", "temperature_inc": "0.0"}
+            body = b"".join((f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n').encode()
+                            for key, value in fields.items())
+            body += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="utterance.wav"\r\n'
+                     'Content-Type: audio/wav\r\n\r\n').encode() + data + f'\r\n--{boundary}--\r\n'.encode()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
             with self.lock:
                 if token is not None and token.is_set(): raise RuntimeError("ASR cancelled")
                 conn.connect()
@@ -196,8 +223,12 @@ class ResidentWhisper:
         except Exception:
             raise RuntimeError("resident local ASR unavailable or cancelled") from None
         finally:
-            conn.close()
-            with self.lock: self.operations.pop(conn, None)
+            if conn is not None:
+                conn.close()
+            with self.lock:
+                if conn is not None:
+                    self.operations.pop(conn, None)
+                self._in_flight -= 1
 
 
 class WhisperClient:

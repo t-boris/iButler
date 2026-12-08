@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -32,34 +33,102 @@ class RouterModel:
 
     name = "s1-llm-auto-router"
 
-    def __init__(self, directory=MODEL_DIR):
+    def __init__(self, directory=MODEL_DIR, *, lazy=False):
         self.directory = Path(directory)
         self.session = self.tokenizer = None
         self.meta = {}
         self.error = None
         self.last_latency_ms = None
+        self.load_ms = None
+        self._lazy = bool(lazy)
+        self._loading = False
+        self._thread = None
+        self._ready = threading.Event()
+        self._state_lock = threading.Lock()
+        self._load_lock = threading.Lock()
+
+    def _load_artifacts(self):
+        import onnxruntime
+        from tokenizers import Tokenizer
+        meta = json.loads((self.directory / "meta.json").read_text())
+        tokenizer = Tokenizer.from_file(str(self.directory / "tokenizer/tokenizer.json"))
+        session = onnxruntime.InferenceSession(str(self.directory / "model.gq.onnx"),
+                                               providers=["CPUExecutionProvider"])
+        return meta, tokenizer, session
+
+    def _load_sync(self):
+        with self._load_lock:
+            with self._state_lock:
+                if self.session is not None:
+                    self._loading = False
+                    self._ready.set()
+                    return True
+                if self.error is not None:
+                    self._loading = False
+                    self._ready.set()
+                    return False
+                self._loading = True
+            started = time.perf_counter()
+            try:
+                meta, tokenizer, session = self._load_artifacts()
+            except Exception as error:  # missing files or runtime: shadow stays silent, never breaks admission
+                elapsed = round((time.perf_counter() - started) * 1000, 2)
+                with self._state_lock:
+                    self.error = f"{type(error).__name__}"
+                    self.session = None
+                    self.load_ms = elapsed
+                    self._loading = False
+                    self._ready.set()
+                return False
+            elapsed = round((time.perf_counter() - started) * 1000, 2)
+            with self._state_lock:
+                self.meta = meta
+                self.tokenizer = tokenizer
+                self.session = session
+                self.load_ms = elapsed
+                self._loading = False
+                self._ready.set()
+            return True
+
+    def start_loading(self):
+        """Warm the ONNX session on one background daemon thread; safe to call repeatedly."""
+        with self._state_lock:
+            if self.session is not None or self.error is not None:
+                return None
+            if self._loading:
+                return self._thread
+            self._loading = True
+            thread = threading.Thread(target=self._load_sync, name="system1-load", daemon=True)
+            self._thread = thread
+        try:
+            thread.start()
+        except Exception as error:
+            with self._state_lock:
+                self.error = f"{type(error).__name__}"
+                self._loading = False
+                self._ready.set()
+            return None
+        return thread
+
+    def wait_loaded(self, timeout=None):
+        """Wait for an in-progress or completed load and report whether the model is ready."""
+        self._ready.wait(timeout)
+        with self._state_lock:
+            return self.session is not None
 
     def available(self):
-        if self.session is not None:
-            return True
-        if self.error is not None:
-            return False
-        try:
-            import onnxruntime
-            from tokenizers import Tokenizer
-            self.meta = json.loads((self.directory / "meta.json").read_text())
-            self.tokenizer = Tokenizer.from_file(str(self.directory / "tokenizer/tokenizer.json"))
-            self.session = onnxruntime.InferenceSession(str(self.directory / "model.gq.onnx"),
-                                                        providers=["CPUExecutionProvider"])
-        except Exception as error:  # missing files or runtime: shadow stays silent, never breaks admission
-            self.error = f"{type(error).__name__}"
-            self.session = None
-            return False
-        return True
+        with self._state_lock:
+            if self.session is not None:
+                return True
+            if self.error is not None or self._lazy or self._thread is not None:
+                return False
+        return self._load_sync()
 
     def predict(self, text):
         if not self.available():
-            raise RuntimeError(f"model unavailable: {self.error}")
+            with self._state_lock:
+                reason = "loading" if self._loading else (self.error or "not loaded")
+            raise RuntimeError(f"model unavailable: {reason}")
         import numpy
         encoded = self.tokenizer.encode(str(text)[:4000])
         ids = encoded.ids[:MAX_TOKENS]
@@ -77,10 +146,27 @@ class RouterModel:
         return label, round(category[best], 4)
 
     def health(self):
-        return {"name": self.name, "available": self.available(), "error": self.error, "directory": str(self.directory),
-                "last_latency_ms": self.last_latency_ms}
+        avail = self.available()
+        with self._state_lock:
+            return {"name": self.name, "available": avail, "loading": self._loading, "error": self.error,
+                    "directory": str(self.directory), "load_ms": self.load_ms,
+                    "last_latency_ms": self.last_latency_ms}
 
 
-def load(directory=MODEL_DIR):
+def lazy_load(directory=MODEL_DIR):
+    """Return a lazy ``RouterModel`` without importing onnxruntime or loading weights yet.
+
+    Returns ``None`` immediately when the model file is absent; otherwise the caller starts
+    background loading via ``model.start_loading()`` after the daemon socket is open.
+    """
+    path = Path(directory)
+    if not (path / "model.gq.onnx").is_file():
+        return None
+    return RouterModel(path, lazy=True)
+
+
+def load(directory=MODEL_DIR, *, eager=True):
+    if not eager:
+        return lazy_load(directory)
     model = RouterModel(directory)
     return model if model.available() else None

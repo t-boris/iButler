@@ -114,26 +114,49 @@ class EdgeRetryTests(_ToneFixture):
     def test_a_voice_that_failed_a_scene_gets_one_attempt_until_it_works_again(self) -> None:
         # 2026-12-03 live render: the free service was down for minutes; full retries in every
         # scene pushed a 3-minute Bamberg render towards the agent's 10-minute shell limit.
-        module, calls = self.fake_edge(failures=nv.EDGE_TTS_ATTEMPTS + 1)
-        health: dict[str, str] = {}
+        # BUG-034: health is tracked per provider:voice, probes once on scene 2, recovers if back,
+        # and trips a render-wide circuit breaker after consecutive failed scenes.
+        test_voice = "en-US-GuyNeural"
+        key = f"edge:{test_voice}"
+
         def scene(n: int) -> dict:
             return {"id": f"s{n}", "narration": f"Сцена {n}."}
+
+        # Recovery path: fails scene 1 (full retries), probes once on scene 2 and clears health.
+        module, calls = self.fake_edge(failures=nv.EDGE_TTS_ATTEMPTS)
+        health: dict[str, object] = {}
         with mock.patch.dict(sys.modules, {"edge_tts": module}), mock.patch.object(nv, "EDGE_TTS_RETRY_SECONDS", 0), \
              mock.patch.object(nv, "_tts_macos", side_effect=lambda text, out, **kw: shutil.copyfile(self.tone_wav, out)):
             def voice(n: int) -> list[str]:
-                return nv.make_scene_audio(scene(n), self.root / f"s{n}.wav", tts="edge", voice=nv.EDGE_TTS_DEFAULT_VOICE,
+                return nv.make_scene_audio(scene(n), self.root / f"recover-{n}.wav", tts="edge", voice=test_voice,
                                            rate=175, approval=None, max_usd=None, tempo=1.0, voice_health=health)[1]
             first = voice(1)    # full retries, then the backup voice
             self.assertEqual(nv.EDGE_TTS_ATTEMPTS, len(calls))
-            self.assertIn("edge", health)
-            second = voice(2)   # one attempt only, still down
+            self.assertIn(key, health)
+            second = voice(2)   # service is back on the single probe attempt
             self.assertEqual(nv.EDGE_TTS_ATTEMPTS + 1, len(calls))
-            third = voice(3)    # one attempt, the service is back
-            self.assertEqual(nv.EDGE_TTS_ATTEMPTS + 2, len(calls))
-            self.assertNotIn("edge", health)
+            self.assertNotIn(key, health)
+        self.assertEqual(1, len(nv.voice_fallbacks(first)))
+        self.assertEqual([], nv.voice_fallbacks(second))
+
+        # Persistent failure path: scene 2 gets only 1 probe attempt, then circuit breaker opens on scene 3.
+        module, calls = self.fake_edge(failures=nv.EDGE_TTS_ATTEMPTS + 10)
+        health = {}
+        with mock.patch.dict(sys.modules, {"edge_tts": module}), mock.patch.object(nv, "EDGE_TTS_RETRY_SECONDS", 0), \
+             mock.patch.object(nv, "_tts_macos", side_effect=lambda text, out, **kw: shutil.copyfile(self.tone_wav, out)):
+            def voice(n: int) -> list[str]:
+                return nv.make_scene_audio(scene(n), self.root / f"trip-{n}.wav", tts="edge", voice=test_voice,
+                                           rate=175, approval=None, max_usd=None, tempo=1.0, voice_health=health)[1]
+            first = voice(1)    # full retries, then macOS backup
+            self.assertEqual(nv.EDGE_TTS_ATTEMPTS, len(calls))
+            self.assertIn(key, health)
+            second = voice(2)   # one probe attempt only, still down -> trips circuit breaker
+            self.assertEqual(nv.EDGE_TTS_ATTEMPTS + 1, len(calls))
+            third = voice(3)    # circuit open -> skipped with zero edge attempts
+            self.assertEqual(nv.EDGE_TTS_ATTEMPTS + 1, len(calls))
         self.assertEqual(1, len(nv.voice_fallbacks(first)))
         self.assertEqual(1, len(nv.voice_fallbacks(second)))
-        self.assertEqual([], nv.voice_fallbacks(third))
+        self.assertEqual(1, len(nv.voice_fallbacks(third)))
 
 
 class VoiceFallbackTests(_ToneFixture):
