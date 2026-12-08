@@ -9,7 +9,7 @@
 |---|---|
 | System 1 (быстрый слой) | гибрид: локальные ONNX-модели + собственные головы; при низкой уверенности — облачный Jev (TypeSafe) |
 | System 2 (главный мозг) | остаётся Codex `gpt-6.1-sol` через ACP |
-| OpenClaw | обновить с 2026.5.26/27 до 2026.10.x как Phase 0, после бэкапа и ревизии ручных патчей |
+| OpenClaw | обновить с 2026.5.26/27 до v2026.12.4 как Phase 0 (DEC-002), после бэкапа и ревизии ручных патчей |
 | Клоны | отдельные агенты OpenClaw + общий пакет `butler-core` + генератор workspace из `persona.yaml` |
 | Life-capture | сырые данные (аудио, видео, экран, чужие сообщения) обрабатываются только локально; во внешние модели уходят только структурированные сводки |
 | Язык документа | русский, идентификаторы и имена компонентов — английские |
@@ -150,7 +150,7 @@ flowchart TB
 ```
 
 ### L0 · Платформа
-- **Одна установка OpenClaw** (2026.10.x) под одним Node (nvm 22.x, тем же, что в launchd). Вторая установка (nvm 2026.5.26) удаляется; `plugin-skills` символические ссылки переводятся на рабочую.
+- **Одна установка OpenClaw** (v2026.12.4) под одним Node (nvm 24.x — требуется `engines.node >=24.16.0 <25 || >=26.1.0`, тем же, что в launchd). Вторая установка (nvm 2026.5.26) удаляется; `plugin-skills` символические ссылки переводятся на рабочую.
 - **Все ручные патчи dist — в `deploy/patches/`** как идемпотентные скрипты с тестом (`whatsapp-ghost`, `whatsapp-passive`, `claude-cli-allowed-tools`). После каждого апгрейда запускается `butler-doctor --patches`, который проверяет наличие патчей и падает громко.
 - **launchd-демоны:** gateway, tg-userbot, ambient, ollama, reflexd (новый), watchdog (новый). У каждого — stderr в файл, не в `/dev/null`.
 
@@ -510,9 +510,9 @@ sequenceDiagram
 
 ### Phase 0 — Гигиена и апгрейд платформы (1–2 дня)
 - [x] B1: wake-путь — `dispatch.py` и `butler-notify` на nvm Node 22 (сделано 2026-10-23, проверено отправкой уведомления)
-- [ ] Инвентаризация ручных патчей dist → `deploy/patches/*.sh` с проверкой (`whatsapp-ghost`, `whatsapp-passive`, `claude-cli-allowed-tools`, `bundled codex` версия)
-- [ ] Бэкап `~/.openclaw` (конфиг, cron, agents/*/agent, extensions) + `git init` репозитория
-- [ ] Апгрейд OpenClaw до 2026.10.x в **одну** установку; удалить вторую; перевязать `plugin-skills`; `butler-doctor --patches` и `--models` зелёные; проверить typed-хуки на ACP-агенте тестовым плагином-заглушкой
+- [x] Инвентаризация ручных патчей dist → `implementation/gateway-upgrade/` и `implementation/whatsapp-ingest/` с проверкой (`whatsapp-ghost`, `whatsapp-passive`, `claude-cli-allowed-tools`, `bundled codex` версия, `butler-core-bridge`, `webhooks`, `plugins.allow`, Node pin) *(выполнено 2026-12-08, `PATCH-INVENTORY.md` + `verify_patches.py`)*
+- [x] Бэкап `~/.openclaw` (конфиг, cron, agents/*/agent, extensions) + `git init` репозитория (секреты вне Git) *(выполнено 2026-12-08, `version_config.py`, 0 утечек секретов, executable `pre-commit` hook)*
+- [x] Апгрейд OpenClaw до v2026.12.4 (двухэтапный мост `2026.9.5` → `2026.9.7` → `2026.12.4`, DEC-002) в **одну** установку (`/opt/homebrew`, NVM Node `v24.23.0`); удалена вторая установка; перевязаны `plugin-skills`; `verify_patches.py` (23/23) и чеклист восстановления (32/32) зелёные за `16.92 мин` ≤ `30 мин` (`DEC-001`) *(выполнено 2026-12-08)*
 - [ ] B2: `agents.defaults.cliBackends.claude-cli.reliability.outputLimits` ↑ (до 64 МиБ / 100k строк) и дорендерить/опубликовать 2 застрявших выпуска Bamberg
 - [ ] B3: `butler-lesson --help` или правка крон-промпта; `on_failure: notify` всем кронам
 - [ ] B4: `butler` первым в `agents.list`; удалить/перенацелить «Memory Dreaming Promotion»; удалить 3 мёртвых retry-крона

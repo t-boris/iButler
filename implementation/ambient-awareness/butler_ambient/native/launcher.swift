@@ -57,14 +57,28 @@ func isValidSchema(_ value: Any?) -> Bool {
     return CFGetTypeID(num) != CFBooleanGetTypeID() && num.intValue == 1 && Double(num.intValue) == num.doubleValue
 }
 
-func parseV22Version(_ name: String) -> (Int, Int)? {
-    guard name.hasPrefix("v22.") else { return nil }
-    let parts = name.dropFirst(4).split(separator: ".", omittingEmptySubsequences: false)
-    guard parts.count == 1 || parts.count == 2 else { return nil }
-    guard let minor = Int(parts[0]) else { return nil }
-    let patch = parts.count == 2 ? Int(parts[1]) : 0
-    guard let resolvedPatch = patch else { return nil }
-    return (minor, resolvedPatch)
+func parseNvmNodeRank(_ name: String) -> (Int, Int, Int, Int)? {
+    guard name.hasPrefix("v") else { return nil }
+    let parts = name.dropFirst().split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 2 || parts.count == 3 else { return nil }
+    for part in parts {
+        guard !part.isEmpty, part.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+    }
+    guard let major = Int(parts[0]), let minor = Int(parts[1]) else { return nil }
+    let patch: Int
+    if parts.count == 3 {
+        guard let parsedPatch = Int(parts[2]) else { return nil }
+        patch = parsedPatch
+    } else {
+        patch = 0
+    }
+    if (major == 24 && minor >= 16) || (major == 26 && minor >= 1) {
+        return (2, major, minor, patch)
+    }
+    if major == 22 {
+        return (1, major, minor, patch)
+    }
+    return nil
 }
 
 func resolveNodeBin(home: String, env: [String: String]) -> String? {
@@ -86,15 +100,15 @@ func resolveNodeBin(home: String, env: [String: String]) -> String? {
     }
     let nvmRoot = home + "/.nvm/versions/node"
     if let entries = try? fm.contentsOfDirectory(atPath: nvmRoot) {
-        var best: ((Int, Int), String)? = nil
+        var best: ((Int, Int, Int, Int), String)? = nil
         for entry in entries {
-            guard let version = parseV22Version(entry) else { continue }
+            guard let rank = parseNvmNodeRank(entry) else { continue }
             let binDir = "\(nvmRoot)/\(entry)/bin"
             guard fm.isExecutableFile(atPath: "\(binDir)/node") else { continue }
             if let current = best {
-                if version > current.0 { best = (version, binDir) }
+                if rank > current.0 { best = (rank, binDir) }
             } else {
-                best = (version, binDir)
+                best = (rank, binDir)
             }
         }
         if let found = best {
@@ -137,7 +151,7 @@ func runChild() throws {
         + (enrollment ? ["enroll-live", "owner", "Boris", "--prior-agreement"] : ["run"])
     var env = ProcessInfo.processInfo.environment
     let nodeBin = resolveNodeBin(home: home, env: env)
-    env["PATH"] = buildPath(["/opt/homebrew/bin", "\(home)/.openclaw/tools/node/npm/bin", nodeBin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    env["PATH"] = buildPath([nodeBin, "/opt/homebrew/bin", "\(home)/.openclaw/tools/node/npm/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     process.environment = env
     process.currentDirectoryURL = runtime

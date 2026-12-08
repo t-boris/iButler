@@ -1,6 +1,6 @@
 {
   "name": "butler-core-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Records every managed Telegram message in butler-core before the agent sees it, sets the receipt reaction and reports turn lifecycle.",
   "private": true,
   "type": "module",

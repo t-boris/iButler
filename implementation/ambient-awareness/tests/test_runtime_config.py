@@ -93,6 +93,33 @@ class AmbientRuntimeConfigTest(unittest.TestCase):
         self.assertEqual(runtime_config.node_executable(home=self.home, env={"HOME": str(self.home), "PATH": ""}),
                          alt_exe)
 
+    def test_nvm_discovery_prefers_supported_node_24_and_26_over_v22_and_skips_unsupported_floors(self) -> None:
+        env = {"HOME": str(self.home), "PATH": ""}
+        nvm_v22_old = self.home / ".nvm/versions/node/v22.9.0/bin"
+        nvm_v22_new = self.home / ".nvm/versions/node/v22.25.1/bin"
+        nvm_v24_low = self.home / ".nvm/versions/node/v24.15.0/bin"
+        nvm_v25 = self.home / ".nvm/versions/node/v25.0.0/bin"
+        nvm_v26_low = self.home / ".nvm/versions/node/v26.0.9/bin"
+        for d in (nvm_v22_old, nvm_v22_new, nvm_v24_low, nvm_v25, nvm_v26_low):
+            d.mkdir(parents=True)
+            exe = d / "node"
+            exe.write_text("#!/bin/sh\nexit 0\n")
+            exe.chmod(0o755)
+
+        self.assertEqual(runtime_config.node_bin_dir(home=self.home, env=env), nvm_v22_new)
+
+        nvm_v24_ok = self.home / ".nvm/versions/node/v24.23.0/bin"
+        nvm_v24_ok.mkdir(parents=True)
+        (nvm_v24_ok / "node").write_text("#!/bin/sh\nexit 0\n")
+        (nvm_v24_ok / "node").chmod(0o755)
+        self.assertEqual(runtime_config.node_bin_dir(home=self.home, env=env), nvm_v24_ok)
+
+        nvm_v26_ok = self.home / ".nvm/versions/node/v26.12.1/bin"
+        nvm_v26_ok.mkdir(parents=True)
+        (nvm_v26_ok / "node").write_text("#!/bin/sh\nexit 0\n")
+        (nvm_v26_ok / "node").chmod(0o755)
+        self.assertEqual(runtime_config.node_bin_dir(home=self.home, env=env), nvm_v26_ok)
+
     def test_openclaw_json_null_nested_fields_fail_closed(self) -> None:
         oc = self.home / ".openclaw/openclaw.json"
         oc.parent.mkdir(parents=True)

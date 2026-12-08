@@ -9,6 +9,40 @@ const WRITER = fileURLToPath(new URL("./write-inbox.py", import.meta.url));
 
 // No message text in argv, shell evaluation, model calls, or outbound actions.
 export function toInboxRecord(msg) {
+  if (!msg || typeof msg !== "object") return null;
+  if (msg.admission && msg.platform && msg.payload) {
+    if (msg.platform.fromMe === true) return null;
+    if (msg.admission.senderAccess?.allowed === false) return null;
+    if (msg.admission.senderAccess?.allowed !== true && msg.admission.ingress?.decision !== "allow") {
+      return null;
+    }
+    if (
+      msg.admission.ingress?.admission !== undefined &&
+      msg.admission.ingress.admission !== "dispatch" &&
+      msg.admission.ingress.admission !== "observe"
+    ) {
+      return null;
+    }
+    const kind = msg.admission.conversation?.kind;
+    const source = kind === "group"
+      ? (msg.platform.chatJid ?? msg.admission.conversation?.id)
+      : (msg.platform.senderE164 ?? msg.platform.sender?.e164 ?? msg.admission.conversation?.id ?? msg.platform.chatJid);
+    if (typeof source !== "string" || !source.trim()) {
+      throw new Error("WhatsApp ingest-only: missing source identifier");
+    }
+    const text = typeof msg.payload.body === "string" ? msg.payload.body : "";
+    if (!text.trim()) return null;
+    return {
+      platform: "whatsapp",
+      source_id: source,
+      text,
+      source_title: msg.group?.subject ?? msg.platform.senderName ?? msg.platform.pushName ?? "",
+      sender: msg.platform.senderName ?? msg.platform.pushName ?? msg.platform.senderE164 ?? msg.platform.sender?.e164 ?? msg.platform.senderJid ?? source,
+      timestamp_ms: msg.event?.timestamp ?? null,
+      msg_id: msg.event?.id ?? null,
+      from_self: false,
+    };
+  }
   if (msg.accessControlPassed !== true || msg.fromMe === true) return null;
   const source = msg.chatType === "group" ? msg.chatId : msg.from;
   if (typeof source !== "string" || !source.trim()) {
