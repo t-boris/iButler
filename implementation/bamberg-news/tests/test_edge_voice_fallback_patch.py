@@ -1,9 +1,10 @@
-"""BUG-034: Tests for the assertion-guarded Bamberg News fork patch
-``implementation/bamberg-news/patches/edge_voice_fallback.py``.
+"""BUG-034 / REQ-001: Tests for the assertion-guarded Bamberg News fork patch
+``implementation/bamberg-news/patches/edge_voice_fallback.py`` AND the unified
+tracked renderer ``implementation/news-video/lib/news_video.py`` configured with
+``implementation/bamberg-news/edition.json``.
 
-Synthetic patch tests run everywhere (including clean CI runners without ``~/.openclaw/``).
-Live-fork integration tests operate exclusively on temporary copies and skip cleanly when
-``~/.openclaw/workspace-bamberg-news/lib/news_video.py`` is absent.
+All tests are self-contained and run everywhere (including clean CI runners
+without ``~/.openclaw/``) with zero skips.
 """
 from __future__ import annotations
 
@@ -159,17 +160,23 @@ class EdgeVoiceFallbackPatchTests(unittest.TestCase):
                 self.assertEqual(2, patch.main(["--target", str(Path(folder) / "missing.py")]))
 
 
-class InstalledBambergForkPatchTests(unittest.TestCase):
-    """Tests against temporary copies of the installed Bamberg fork; skip cleanly when absent."""
+class UnifiedBambergRendererVoiceFallbackTests(unittest.TestCase):
+    """Tests against the tracked unified news_video.py + Bamberg edition.json (0 skips in CI)."""
+
+    BAMBERG_ROOT = Path(__file__).resolve().parents[1]
+    EDITION_PATH = BAMBERG_ROOT / "edition.json"
+    UNIFIED_RENDERER = BAMBERG_ROOT.parent / "news-video" / "lib" / "news_video.py"
 
     def setUp(self) -> None:
-        if not patch.INSTALLED.is_file():
-            self.skipTest(f"installed Bamberg fork not present: {patch.INSTALLED}")
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.addCleanup(sys.modules.pop, "bamberg_unified_nv_test", None)
+        self.nv = _load_module_from_path("bamberg_unified_nv_test", self.UNIFIED_RENDERER)
+        self.edition = self.nv.load_edition_settings(self.EDITION_PATH)
 
-    def _run_dmitry_1006_render(self, nv_mod, *, scenes: int = 4):
+    def _run_dmitry_1006_render(self, *, scenes: int = 4):
+        nv_mod = self.nv
         calls: list[tuple[str, str]] = []
         macos_calls: list[str] = []
 
@@ -199,8 +206,11 @@ class InstalledBambergForkPatchTests(unittest.TestCase):
         health: dict[str, object] = {}
         per_scene_dmitry: list[int] = []
         warnings_all: list[str] = []
-        out_dir = self.root / f"out-{id(nv_mod)}"
+        out_dir = self.root / "out-unified"
         out_dir.mkdir(parents=True, exist_ok=True)
+        default_voice = self.edition["tts"]["default_voice"]
+        default_tempo = float(self.edition["tts"]["tempo"])
+        default_rate = int(self.edition["tts"]["rate"])
 
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.dict(sys.modules, {"edge_tts": fake_edge}))
@@ -212,7 +222,7 @@ class InstalledBambergForkPatchTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(nv_mod, "_tts_macos", side_effect=fake_macos))
 
             for idx in range(1, scenes + 1):
-                before = sum(1 for voice, _ in calls if voice == "ru-RU-DmitryNeural")
+                before = sum(1 for voice, _ in calls if voice == default_voice)
                 scene = {
                     "id": f"s{idx}",
                     "narration": "В Бамберге городской совет одобрил обновлённый план благоустройства набережной.",
@@ -221,76 +231,108 @@ class InstalledBambergForkPatchTests(unittest.TestCase):
                 _, scene_warnings = nv_mod.make_scene_audio(
                     scene,
                     out_dir / f"s{idx}.wav",
-                    tts="edge",
-                    voice="ru-RU-DmitryNeural",
-                    rate=175,
+                    tts=self.edition["tts"]["default_provider"],
+                    voice=default_voice,
+                    rate=default_rate,
                     approval=None,
                     max_usd=None,
-                    tempo=1.0,
+                    tempo=default_tempo,
                     voice_health=health,
                 )
-                after = sum(1 for voice, _ in calls if voice == "ru-RU-DmitryNeural")
+                after = sum(1 for voice, _ in calls if voice == default_voice)
                 per_scene_dmitry.append(after - before)
                 warnings_all.extend(scene_warnings)
 
         return calls, macos_calls, per_scene_dmitry, warnings_all, health
 
-    def test_installed_bamberg_fork_has_expected_shape(self) -> None:
-        text = patch.INSTALLED.read_text(encoding="utf-8")
-        self.assertIn(patch.state(text), ("needed", "patched"))
-
-    def test_patched_temp_copy_uses_andrew_and_circuit_breaks_unlike_unpatched_control(self) -> None:
-        raw_text = patch.INSTALLED.read_text(encoding="utf-8")
-        unpatched_text = patch.revert(raw_text)
-
-        # Control: unpatched Bamberg fork falls straight to macOS Milena and re-probes Dmitry every scene.
-        control_path = self.root / "news_video_unpatched.py"
-        control_path.write_text(unpatched_text, encoding="utf-8")
-        self.addCleanup(sys.modules.pop, "bamberg_nv_unpatched_test", None)
-        control_mod = _load_module_from_path("bamberg_nv_unpatched_test", control_path)
-        _, ctrl_macos, ctrl_dmitry, ctrl_warnings, _ = self._run_dmitry_1006_render(control_mod, scenes=4)
-        self.assertEqual(["Milena", "Milena", "Milena", "Milena"], ctrl_macos)
-        self.assertEqual([control_mod.EDGE_TTS_ATTEMPTS, 1, 1, 1], ctrl_dmitry)
-        self.assertTrue(all(fb["used"] == "macos Milena" for fb in control_mod.voice_fallbacks(ctrl_warnings)))
-
-        # Patched temp copy: applies via write_patched() on temp file (live file untouched).
-        patched_path = self.root / "news_video_patched.py"
-        patched_path.write_text(unpatched_text, encoding="utf-8")
-        backup = patch.write_patched(patched_path, today=dt.date(2026, 12, 7))
-        self.assertIsNotNone(backup)
-        self.addCleanup(sys.modules.pop, "bamberg_nv_patched_test", None)
-        patched_mod = _load_module_from_path("bamberg_nv_patched_test", patched_path)
+    def test_unified_renderer_with_bamberg_edition_uses_andrew_circuit_breaks_and_notifies(self) -> None:
+        nv_mod = self.nv
+        self.assertEqual("bamberg-news", self.edition["edition_id"])
+        self.assertEqual("edge", self.edition["tts"]["default_provider"])
+        self.assertEqual("ru-RU-DmitryNeural", self.edition["tts"]["default_voice"])
+        self.assertEqual(1.0, self.edition["tts"]["tempo"])
 
         self.assertEqual(
             [
                 ("edge", "ru-RU-DmitryNeural"),
                 ("edge", "en-US-AndrewMultilingualNeural"),
                 ("edge", "en-US-BrianMultilingualNeural"),
-                ("macos", patched_mod.MACOS_FALLBACK_VOICE),
+                ("macos", nv_mod.MACOS_FALLBACK_VOICE),
             ],
-            patched_mod._voice_chain("edge", "ru-RU-DmitryNeural", True),
+            nv_mod._voice_chain("edge", self.edition["tts"]["default_voice"], True),
         )
 
-        calls, macos_calls, per_scene_dmitry, warnings, health = self._run_dmitry_1006_render(patched_mod, scenes=4)
+        calls, macos_calls, per_scene_dmitry, warnings, health = self._run_dmitry_1006_render(scenes=4)
         self.assertEqual([], macos_calls)
-        self.assertEqual([patched_mod.EDGE_TTS_ATTEMPTS, 1, 0, 0], per_scene_dmitry)
+        self.assertEqual([nv_mod.EDGE_TTS_ATTEMPTS, 1, 0, 0], per_scene_dmitry)
         self.assertEqual(4, sum(1 for voice, _ in calls if voice == "en-US-AndrewMultilingualNeural"))
         self.assertIn("edge:ru-RU-DmitryNeural", health)
         self.assertNotIn("edge:en-US-AndrewMultilingualNeural", health)
 
-        fallbacks = patched_mod.voice_fallbacks(warnings)
+        fallbacks = nv_mod.voice_fallbacks(warnings)
         self.assertEqual(4, len(fallbacks))
         for fb in fallbacks:
             self.assertEqual("edge ru-RU-DmitryNeural", fb["requested"])
             self.assertEqual("edge en-US-AndrewMultilingualNeural", fb["used"])
 
-        notice = patched_mod.voice_degradation_notice(
-            {"episode_id": "bamberg-test", "scene_count": 4, "warnings": warnings, "voice_fallbacks": fallbacks}
-        )
+        meta = {
+            "episode_id": "bamberg-news-2026-12-08-evening",
+            "profile": "daily",
+            "scene_count": 4,
+            "warnings": warnings,
+            "voice_fallbacks": fallbacks,
+        }
+        notice = nv_mod.voice_degradation_notice(meta, edition_settings=self.edition)
         self.assertIsNotNone(notice)
         assert notice is not None
         self.assertIn("4 из 4 сцен", notice)
         self.assertIn("Microsoft (edge) en-US-AndrewMultilingualNeural вместо Microsoft (edge) ru-RU-DmitryNeural", notice)
+
+        # Owner degradation notice uses [Bamberg News] from edition.json and sends once.
+        run_dir = self.root / "bamberg-run"
+        (run_dir / "render").mkdir(parents=True)
+        calls_log = self.root / "notify.log"
+        notifier = self.root / "notify"
+        notifier.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls_log}"\n', encoding="utf-8")
+        notifier.chmod(0o755)
+        with mock.patch.object(nv_mod, "OWNER_NOTIFY", notifier):
+            self.assertEqual("sent", nv_mod.notify_voice_degradation(run_dir, meta, edition_settings=self.edition))
+            self.assertEqual("already-sent", nv_mod.notify_voice_degradation(run_dir, meta, edition_settings=self.edition))
+        [line] = calls_log.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(line.startswith("[Bamberg News] bamberg-news-2026-12-08-evening: ⚠️"), line)
+        self.assertIn("4 из 4 сцен", line)
+
+    def test_unified_renderer_authorizes_bamberg_edge_export_under_bamberg_persona(self) -> None:
+        nv_mod = self.nv
+        recorded: list[dict[str, object]] = []
+
+        class FakeClient:
+            def execute(self, kind, persona, target, params, key, principal=None, timeout=60):
+                recorded.append({"kind": kind, "persona": persona, "principal": principal, "key": key})
+                return {"id": "op-1", "state": "succeeded"}
+
+        fake_core = mock.Mock()
+        fake_core.switched.side_effect = lambda name: name == "exports"
+        fake_core.Client.side_effect = FakeClient
+
+        episode = {
+            "episode_id": "bamberg-news-2026-12-08-morning",
+            "profile": "daily",
+            "scenes": [{"id": "s1", "narration": "Доброе утро, Бамберг."}],
+        }
+        with mock.patch.object(nv_mod, "_core_client", return_value=fake_core):
+            result = nv_mod.authorize_narration_export(
+                "edge",
+                self.edition["tts"]["default_voice"],
+                episode,
+                edition_settings=self.edition,
+            )
+        self.assertEqual(("edge", "ru-RU-DmitryNeural", True, []), result)
+        self.assertEqual(
+            [{"kind": "export.narration.edge", "persona": "bamberg-news", "principal": "agent:bamberg-news",
+              "key": "narration:bamberg-news-2026-12-08-morning:edge"}],
+            recorded,
+        )
 
 
 if __name__ == "__main__":

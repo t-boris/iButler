@@ -11,6 +11,7 @@ to the normal graphic card without failing the episode.
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import datetime as dt
 import hashlib
@@ -30,7 +31,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlparse
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
@@ -195,6 +196,40 @@ VEO_COST_PER_SECOND: dict[str, dict[str, float]] = {
 OPENAI_TTS_ESTIMATED_USD_PER_MINUTE = 0.06
 RUN_MARKER = ".butler-news-video-run.json"
 
+EDITION_SCHEMA_VERSION = "news-video-edition/v1"
+
+# Butler edition defaults — preserves 100% of existing Butler behavior when no edition.json is supplied.
+DEFAULT_EDITION_SETTINGS: dict[str, Any] = {
+    "schema_version": EDITION_SCHEMA_VERSION,
+    "edition_id": "butler",
+    "persona": "butler",
+    "default_profile": "butler-daily",
+    "branding": {
+        "badge": "AI BUTLER",
+    },
+    "notify_label": "Butler News",
+    "timezone": BUTLER_TIMEZONE,
+    "paths": {
+        "runs_root": "runs/news-video",
+        "motion_cache_dir": "assets/motion-cache",
+    },
+    "tts": {
+        "default_provider": "openai",
+        "default_voice": "cedar",
+        "allowed_providers": ["edge", "macos", "openai", "none"],
+        "tempo": TTS_TEMPO,
+        "rate": EDGE_TTS_BASELINE_WPM,
+    },
+    "output_routing": {
+        "channel": "youtube",
+        "telegram_delivery": True,
+        "youtube_privacy": "public",
+        "youtube_credentials_rel": "credentials/youtube",
+        "youtube_destination_rel": "state/youtube-destination.json",
+        "youtube_tags": ["AI Butler", "news"],
+    },
+}
+
 
 class NewsVideoError(RuntimeError):
     """Base news-video error."""
@@ -315,8 +350,255 @@ def episode_format(episode: dict[str, Any]) -> tuple[int, int, int]:
     )
 
 
-def episode_tempo(episode: dict[str, Any]) -> float:
-    """Speech tempo multiplier: ``episode.audio.tempo`` wins, then the profile."""
+def _merge_edition_dict(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_edition_dict(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _validate_edition_settings(raw: dict[str, Any], merged: dict[str, Any]) -> dict[str, Any]:
+    errors: list[str] = []
+    schema = raw.get("schema_version")
+    if schema is not None and schema != EDITION_SCHEMA_VERSION:
+        errors.append(f"edition schema_version must be {EDITION_SCHEMA_VERSION!r}")
+    for required in ("edition_id", "persona", "tts", "output_routing"):
+        if required not in raw:
+            errors.append(f"edition settings missing required field: {required}")
+    for id_field in ("edition_id", "persona"):
+        value = raw.get(id_field)
+        if not isinstance(value, str) or not value.strip():
+            if id_field in raw:
+                errors.append(f"edition.{id_field} must be a non-empty string")
+        else:
+            try:
+                _safe_id(value, f"edition.{id_field}")
+            except ValidationError as exc:
+                errors.append(str(exc))
+    if "tts" in raw and not isinstance(raw.get("tts"), dict):
+        errors.append("edition.tts must be an object")
+    if "output_routing" in raw and not isinstance(raw.get("output_routing"), dict):
+        errors.append("edition.output_routing must be an object")
+    for nested_field in ("branding", "paths"):
+        if nested_field in raw and not isinstance(raw.get(nested_field), dict):
+            errors.append(f"edition.{nested_field} must be an object")
+    if errors:
+        raise ValidationError("\n".join(f"- {err}" for err in errors))
+
+    merged["schema_version"] = EDITION_SCHEMA_VERSION
+    if isinstance(raw.get("tts"), dict) and "default_provider" in raw["tts"] and "default_voice" not in raw["tts"]:
+        merged["tts"]["default_voice"] = DEFAULT_TTS_VOICES.get(
+            str(raw["tts"]["default_provider"]),
+            DEFAULT_EDITION_SETTINGS["tts"]["default_voice"],
+        )
+
+    default_profile = merged.get("default_profile")
+    if not isinstance(default_profile, str) or default_profile not in PROFILE_RULES:
+        errors.append(f"edition.default_profile must be one of {sorted(PROFILE_RULES)}")
+    badge = (merged.get("branding") or {}).get("badge")
+    if not isinstance(badge, str) or not badge.strip() or _has_control_chars(badge):
+        errors.append("edition.branding.badge must be a non-empty string")
+    notify_label = merged.get("notify_label")
+    if not isinstance(notify_label, str) or not notify_label.strip() or _has_control_chars(notify_label):
+        errors.append("edition.notify_label must be a non-empty string")
+    tz_name = merged.get("timezone")
+    if not isinstance(tz_name, str) or not tz_name.strip():
+        errors.append("edition.timezone must be a non-empty IANA timezone name")
+    else:
+        try:
+            ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            errors.append(f"edition.timezone is not a valid timezone: {tz_name!r}")
+    paths = merged.get("paths") or {}
+    for path_key in ("runs_root", "motion_cache_dir"):
+        path_val = paths.get(path_key)
+        if not isinstance(path_val, str) or not path_val.strip() or _has_control_chars(path_val):
+            errors.append(f"edition.paths.{path_key} must be a non-empty path string")
+    tts = merged.get("tts") or {}
+    allowed = tts.get("allowed_providers")
+    if (
+        not isinstance(allowed, list)
+        or not allowed
+        or not all(isinstance(p, str) and p in ALLOWED_TTS_PROVIDERS for p in allowed)
+    ):
+        errors.append(f"edition.tts.allowed_providers must be a non-empty subset of {sorted(ALLOWED_TTS_PROVIDERS)}")
+    default_provider = tts.get("default_provider")
+    if not isinstance(default_provider, str) or default_provider not in ALLOWED_TTS_PROVIDERS:
+        errors.append(f"edition.tts.default_provider must be one of {sorted(ALLOWED_TTS_PROVIDERS)}")
+    elif isinstance(allowed, list) and default_provider not in allowed:
+        errors.append("edition.tts.default_provider must be included in edition.tts.allowed_providers")
+    default_voice = tts.get("default_voice")
+    if default_voice is not None and (
+        not isinstance(default_voice, str) or not default_voice.strip() or _has_control_chars(default_voice)
+    ):
+        errors.append("edition.tts.default_voice must be a non-empty string")
+    tempo = tts.get("tempo")
+    if (
+        isinstance(tempo, bool)
+        or not isinstance(tempo, (int, float))
+        or not math.isfinite(float(tempo))
+        or not (0.5 <= float(tempo) <= 2.0)
+    ):
+        errors.append("edition.tts.tempo must be a finite number between 0.5 and 2.0")
+    rate = tts.get("rate")
+    if isinstance(rate, bool) or not isinstance(rate, int) or not (80 <= rate <= 400):
+        errors.append("edition.tts.rate must be an integer between 80 and 400")
+    routing = merged.get("output_routing") or {}
+    channel = routing.get("channel")
+    if not isinstance(channel, str) or not channel.strip() or _has_control_chars(channel):
+        errors.append("edition.output_routing.channel must be a non-empty string")
+    if not isinstance(routing.get("telegram_delivery"), bool):
+        errors.append("edition.output_routing.telegram_delivery must be a boolean")
+    privacy = routing.get("youtube_privacy")
+    if privacy not in {"public", "unlisted", "private"}:
+        errors.append("edition.output_routing.youtube_privacy must be public, unlisted, or private")
+    tags = routing.get("youtube_tags")
+    if not isinstance(tags, list) or not all(isinstance(tag, str) and tag.strip() for tag in tags):
+        errors.append("edition.output_routing.youtube_tags must be an array of non-empty strings")
+    if errors:
+        raise ValidationError("\n".join(f"- {err}" for err in errors))
+    return merged
+
+
+def _parse_edition_json(text: str, resolved: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValidationError(
+            f"invalid edition settings JSON at {resolved} line {exc.lineno}, column {exc.colno}: {exc.msg}"
+        ) from exc
+    if not isinstance(raw, dict):
+        raise ValidationError(f"edition settings root must be a JSON object: {resolved}")
+    if raw.get("schema_version") != EDITION_SCHEMA_VERSION:
+        raise ValidationError(f"edition settings schema_version must be {EDITION_SCHEMA_VERSION!r}: {resolved}")
+    return raw
+
+
+def _read_edition_file(path: Path) -> dict[str, Any]:
+    resolved = path.expanduser().resolve()
+    try:
+        text = resolved.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ValidationError(f"edition settings file not found: {resolved}") from exc
+    except OSError as exc:
+        raise ValidationError(f"cannot read edition settings file {resolved}: {exc}") from exc
+    return _parse_edition_json(text, resolved)
+
+
+def _try_read_edition_file(path: Path) -> dict[str, Any] | None:
+    resolved = path.expanduser().resolve()
+    try:
+        text = resolved.read_text(encoding="utf-8")
+    except (FileNotFoundError, IsADirectoryError):
+        return None
+    except OSError as exc:
+        raise ValidationError(f"cannot read edition settings file {resolved}: {exc}") from exc
+    return _parse_edition_json(text, resolved)
+
+
+def load_edition_settings(
+    source: dict[str, Any] | str | Path | None = None,
+    *,
+    workspace: str | Path | None = None,
+) -> dict[str, Any]:
+    """Resolve, merge over Butler defaults, and validate edition settings (news-video-edition/v1).
+
+    Resolution order:
+    1. Explicit ``source`` (dict or path to ``edition.json``)
+    2. ``BUTLER_NEWS_VIDEO_EDITION`` environment variable
+    3. ``<workspace>/edition.json`` when ``workspace`` is given and present
+    4. ``<Path(__file__).resolve().parents[1]>/edition.json`` when present
+    5. ``DEFAULT_EDITION_SETTINGS``
+    """
+    raw: dict[str, Any] | None = None
+    if source is not None:
+        if isinstance(source, dict):
+            raw = source
+        elif isinstance(source, (str, Path)):
+            raw = _read_edition_file(Path(source))
+        else:
+            raise ValidationError("edition settings source must be a dict or path")
+    else:
+        env_path = os.environ.get("BUTLER_NEWS_VIDEO_EDITION", "").strip()
+        if env_path:
+            raw = _read_edition_file(Path(env_path))
+        elif workspace is not None:
+            raw = _try_read_edition_file(Path(workspace) / "edition.json")
+        if raw is None:
+            resolved_file = Path(__file__).resolve()
+            if len(resolved_file.parents) > 1:
+                raw = _try_read_edition_file(resolved_file.parents[1] / "edition.json")
+    if raw is None:
+        return copy.deepcopy(DEFAULT_EDITION_SETTINGS)
+    merged = _merge_edition_dict(DEFAULT_EDITION_SETTINGS, raw)
+    return _validate_edition_settings(raw, merged)
+
+
+def _coerce_edition_settings(
+    edition_settings: dict[str, Any] | str | Path | None,
+) -> dict[str, Any] | None:
+    if edition_settings is None:
+        return None
+    return load_edition_settings(edition_settings)
+
+
+def _resolve_edition_path(
+    edition: dict[str, Any] | None,
+    key: str,
+    default_root: Path,
+    *,
+    workspace: str | Path | None = None,
+) -> Path:
+    if edition is not None:
+        raw = str((edition.get("paths") or {}).get(key) or "").strip()
+        if raw:
+            candidate = Path(raw).expanduser()
+            if candidate.is_absolute():
+                return candidate.resolve()
+            if workspace is not None:
+                return (Path(workspace).expanduser().resolve() / candidate).resolve()
+    return default_root.expanduser().resolve()
+
+
+def _edition_badge(
+    episode: dict[str, Any],
+    edition_settings: dict[str, Any] | str | Path | None = None,
+) -> str:
+    explicit = str((episode.get("branding") or {}).get("badge") or "").strip()
+    if explicit:
+        return explicit[:20]
+    edition = _coerce_edition_settings(edition_settings)
+    if edition is not None:
+        badge = str((edition.get("branding") or {}).get("badge") or "").strip()
+        if badge:
+            return badge[:20]
+    return str(DEFAULT_EDITION_SETTINGS["branding"]["badge"])[:20]
+
+
+def _edition_notify_label(
+    run_meta: dict[str, Any],
+    edition_settings: dict[str, Any] | str | Path | None = None,
+) -> str:
+    edition = _coerce_edition_settings(edition_settings)
+    if edition is not None:
+        return str(edition["notify_label"])
+    explicit = str(run_meta.get("notify_label") or "").strip()
+    if explicit:
+        return explicit
+    if str(run_meta.get("profile", "")).startswith("bamberg") or str(run_meta.get("edition_id", "")).startswith("bamberg"):
+        return "Bamberg News"
+    return "Butler News"
+
+
+def episode_tempo(
+    episode: dict[str, Any],
+    *,
+    edition_settings: dict[str, Any] | str | Path | None = None,
+) -> float:
+    """Speech tempo multiplier: ``episode.audio.tempo`` wins, then edition settings, then profile."""
     audio = episode.get("audio")
     if isinstance(audio, dict) and audio.get("tempo") is not None:
         try:
@@ -325,6 +607,14 @@ def episode_tempo(episode: dict[str, Any]) -> float:
             tempo = 0.0
         if 0.5 <= tempo <= 2.0:
             return tempo
+    edition = _coerce_edition_settings(edition_settings)
+    if edition is not None:
+        try:
+            ed_tempo = float((edition.get("tts") or {}).get("tempo", 0.0))
+        except (TypeError, ValueError):
+            ed_tempo = 0.0
+        if 0.5 <= ed_tempo <= 2.0:
+            return ed_tempo
     return float(_profile_rules(episode).get("tts_tempo", TTS_TEMPO))
 
 
@@ -1672,12 +1962,20 @@ def _motion_keyframes(style: str, width: int, height: int, rng: random.Random) -
     return frames
 
 
-def _ensure_motion_loop(style: str, *, width: int, height: int, fps: int) -> Path:
+def _ensure_motion_loop(
+    style: str,
+    *,
+    width: int,
+    height: int,
+    fps: int,
+    cache_dir: Path | None = None,
+) -> Path:
     """Build (or reuse) a cached seamless background loop for one style/size."""
     if style not in MOTION_STYLES:
         raise RenderError(f"unknown motion style: {style}")
-    MOTION_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = MOTION_CACHE_DIR / f"{style}-{width}x{height}-{fps}.mp4"
+    target_dir = (cache_dir or MOTION_CACHE_DIR).expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out_path = target_dir / f"{style}-{width}x{height}-{fps}.mp4"
     if out_path.is_file() and _duration(out_path) >= MOTION_LOOP_SECONDS - 0.5:
         return out_path
     rng = random.Random(f"butler-news-video/{style}/{width}x{height}")
@@ -1904,13 +2202,14 @@ def _draw_card_chrome(
     scene: dict[str, Any],
     layout: CardLayout,
     accent: tuple[int, int, int],
+    edition_settings: dict[str, Any] | str | Path | None = None,
 ) -> None:
     """Badge, status, progress bar and position counter — identical in both
     orientations, only the geometry comes from the layout."""
     scale, margin, width = layout.scale, layout.margin, layout.width
-    # The badge text is configurable per episode (episode.branding.badge) so
-    # other publications keep their own identity.
-    badge = str((episode.get("branding") or {}).get("badge") or "AI BUTLER")[:20]
+    # The badge text is configurable per episode (episode.branding.badge),
+    # falling back to edition settings so other publications keep their identity.
+    badge = _edition_badge(episode, edition_settings=edition_settings)
     badge_font = _font(27 * scale, bold=True)
     badge_w = draw.textbbox((0, 0), badge, font=badge_font)[2] + int(44 * scale)
     draw.rounded_rectangle(
@@ -2093,6 +2392,7 @@ def _create_scene_card_landscape(
     out_path: Path,
     overlay_only: bool,
     background: str,
+    edition_settings: dict[str, Any] | str | Path | None = None,
 ) -> None:
     """16:9 card for TV viewing (Boris 2026-08-01).
 
@@ -2153,7 +2453,14 @@ def _create_scene_card_landscape(
             fill=(5, 9, 17, 188),
         )
 
-    _draw_card_chrome(draw, episode=episode, scene=scene, layout=layout, accent=accent)
+    _draw_card_chrome(
+        draw,
+        episode=episode,
+        scene=scene,
+        layout=layout,
+        accent=accent,
+        edition_settings=edition_settings,
+    )
 
     y = layout.text_top
     kicker = str(scene.get("kicker", "")).strip()
@@ -2284,6 +2591,7 @@ def create_scene_card(
     out_path: Path,
     overlay_only: bool = False,
     background: str = "gradient",
+    edition_settings: dict[str, Any] | str | Path | None = None,
 ) -> None:
     width, height, _fps = episode_format(episode)
     if width > height:
@@ -2294,6 +2602,7 @@ def create_scene_card(
             out_path=out_path,
             overlay_only=overlay_only,
             background=background,
+            edition_settings=edition_settings,
         )
         return
     accent = _rgb((scene.get("visual") or {}).get("accent", "#5DE1FF"))
@@ -2337,7 +2646,14 @@ def create_scene_card(
             fill=(5, 9, 17, 175),
         )
 
-    _draw_card_chrome(draw, episode=episode, scene=scene, layout=_card_layout(width, height), accent=accent)
+    _draw_card_chrome(
+        draw,
+        episode=episode,
+        scene=scene,
+        layout=_card_layout(width, height),
+        accent=accent,
+        edition_settings=edition_settings,
+    )
 
     y = margin + int(112 * scale)
     kicker = str(scene.get("kicker", "")).strip()
@@ -2759,11 +3075,35 @@ def _core_client():
     return butler_core_client
 
 
-def _narration_persona() -> str:
-    return "bamberg-news" if "workspace-bamberg-news" in str(Path(__file__).resolve()) else "butler"
+def _narration_persona(
+    edition: dict[str, Any] | str | Path | None = None,
+    episode: dict[str, Any] | None = None,
+) -> str:
+    if edition is not None:
+        return str(load_edition_settings(edition)["persona"])
+    if isinstance(episode, dict):
+        editorial_profile = str(episode.get("editorial_profile") or "").strip().lower()
+        profile = str(episode.get("profile") or "").strip().lower()
+        if editorial_profile.startswith("bamberg") or profile.startswith("bamberg"):
+            return "bamberg-news"
+    env_path = os.environ.get("BUTLER_NEWS_VIDEO_EDITION", "").strip()
+    if env_path:
+        return str(load_edition_settings(Path(env_path))["persona"])
+    resolved_file = Path(__file__).resolve()
+    if len(resolved_file.parents) > 1:
+        sibling_raw = _try_read_edition_file(resolved_file.parents[1] / "edition.json")
+        if sibling_raw is not None:
+            return str(load_edition_settings(sibling_raw)["persona"])
+    return "bamberg-news" if "workspace-bamberg-news" in str(resolved_file) else "butler"
 
 
-def authorize_narration_export(tts: str, voice: str, episode: dict[str, Any]) -> tuple[str, str, bool, list[str]]:
+def authorize_narration_export(
+    tts: str,
+    voice: str,
+    episode: dict[str, Any],
+    *,
+    edition_settings: dict[str, Any] | str | Path | None = None,
+) -> tuple[str, str, bool, list[str]]:
     """W5: narration leaving the machine is a core export operation while the `exports` switch is on.
 
     Returns the narration provider and voice to use, whether the edge fallback may be
@@ -2772,7 +3112,7 @@ def authorize_narration_export(tts: str, voice: str, episode: dict[str, Any]) ->
     core = _core_client()
     if tts not in ("openai", "edge") or core is None or not core.switched("exports"):
         return tts, voice, True, []
-    persona = _narration_persona()
+    persona = _narration_persona(edition=edition_settings, episode=episode)
     chars = sum(len(str(scene.get("narration", "")).strip()) for scene in episode.get("scenes", []))
     if chars <= 0:
         return tts, voice, True, []
@@ -2964,8 +3304,13 @@ def _voice_label(label: str) -> str:
     return f"{names.get(provider, provider)} {voice}".strip()
 
 
-def voice_degradation_notice(run_meta: dict[str, Any]) -> str | None:
+def voice_degradation_notice(
+    run_meta: dict[str, Any],
+    *,
+    edition_settings: dict[str, Any] | str | Path | None = None,
+) -> str | None:
     """One Russian line for Boris when any scene used a backup voice, else None."""
+    _coerce_edition_settings(edition_settings)
     fallbacks = run_meta.get("voice_fallbacks")
     if fallbacks is None:
         fallbacks = voice_fallbacks(run_meta.get("warnings", []))
@@ -2984,18 +3329,24 @@ def voice_degradation_notice(run_meta: dict[str, Any]) -> str | None:
     return f"⚠️ Озвучка частично запасным голосом: {'; '.join(parts)}. Причина: {reason}"
 
 
-def notify_voice_degradation(run_dir: Path, run_meta: dict[str, Any]) -> str:
+def notify_voice_degradation(
+    run_dir: Path,
+    run_meta: dict[str, Any],
+    *,
+    edition_settings: dict[str, Any] | str | Path | None = None,
+) -> str:
     """Tell Boris once when a finished render used a backup voice; never fails the render.
 
     Owner 2026-12-03: publish with the backup voice and tell him. Neither schedule sends the
     video itself to Telegram, so the renderer tells him, not an agent that may forget."""
-    notice = voice_degradation_notice(run_meta)
+    edition = _coerce_edition_settings(edition_settings)
+    notice = voice_degradation_notice(run_meta, edition_settings=edition)
     if not notice:
         return "not-needed"
     marker = run_dir / "render" / "voice-notice.json"
     if marker.is_file():
         return "already-sent"
-    label = "Bamberg News" if str(run_meta.get("profile", "")).startswith("bamberg") else "Butler News"
+    label = _edition_notify_label(run_meta, edition_settings=edition)
     text = f"[{label}] {run_meta.get('episode_id', run_dir.name)}: {notice}"
     try:
         sent = subprocess.run([str(OWNER_NOTIFY), text], capture_output=True, text=True, check=False, timeout=120,
@@ -3679,8 +4030,18 @@ def _media_valid(path: Path, kinds: set[str], expected_sha: str | None = None) -
         return False
 
 
-def _resume_signature(episode: dict[str, Any], episode_dir: Path, run_dir: Path,
-                      tts: str, voice: str, rate: int, edge_allowed: bool) -> dict[str, Any]:
+def _resume_signature(
+    episode: dict[str, Any],
+    episode_dir: Path,
+    run_dir: Path,
+    tts: str,
+    voice: str,
+    rate: int,
+    edge_allowed: bool,
+    *,
+    edition_id: str | None = None,
+    tempo: float | None = None,
+) -> dict[str, Any]:
     # Fingerprint local input assets named in the episode, including absent assets,
     # and optional Veo clips. Do not store their contents in the checkpoint.
     assets: dict[str, str] = {}
@@ -3703,14 +4064,21 @@ def _resume_signature(episode: dict[str, Any], episode_dir: Path, run_dir: Path,
     if veo.is_dir():
         for path in sorted(veo.glob("*.mp4")):
             assets[str(path.resolve())] = _file_sha256(path)
-    return {"episode": _episode_digest(episode), "tts": tts, "voice": voice,
-            "rate": rate, "edge_allowed": edge_allowed, "assets": assets,
-            "renderer": _file_sha256(Path(__file__)),
-            "tools": {name: _file_sha256(Path(path)) if Path(path).is_file() else None
-                      for name, path in (("ffmpeg", FFMPEG), ("ffprobe", FFPROBE),
-                                         ("say", SAY), ("font", FONT_REGULAR),
-                                         ("font_bold", FONT_BOLD))},
-            "pillow": getattr(Image, "__version__", None)}
+    sig: dict[str, Any] = {
+        "episode": _episode_digest(episode), "tts": tts, "voice": voice,
+        "rate": rate, "edge_allowed": edge_allowed, "assets": assets,
+        "renderer": _file_sha256(Path(__file__)),
+        "tools": {name: _file_sha256(Path(path)) if Path(path).is_file() else None
+                  for name, path in (("ffmpeg", FFMPEG), ("ffprobe", FFPROBE),
+                                     ("say", SAY), ("font", FONT_REGULAR),
+                                     ("font_bold", FONT_BOLD))},
+        "pillow": getattr(Image, "__version__", None),
+    }
+    if edition_id is not None:
+        sig["edition_id"] = edition_id
+    if tempo is not None:
+        sig["tempo"] = tempo
+    return sig
 
 
 def _checkpoint_path(run_dir: Path, value: Any) -> Path | None:
@@ -3779,18 +4147,36 @@ def render_episode(
     episode_path: str | Path,
     *,
     output_dir: str | Path | None = None,
-    tts: str = "edge",
+    tts: str | None = None,
     voice: str | None = None,
-    rate: int = 175,
+    rate: int | None = None,
     overwrite: bool = False,
     paid_api_approval: str | None = None,
     max_usd: float | None = None,
+    edition_settings: dict[str, Any] | str | Path | None = None,
+    workspace: str | Path | None = None,
 ) -> dict[str, Any]:
     episode, resolved_episode_path = load_episode(episode_path)
     warnings = validate_episode(episode, episode_path=resolved_episode_path, strict=True)
+    edition = _coerce_edition_settings(edition_settings)
+    if tts is None:
+        tts = str(edition["tts"]["default_provider"]) if edition is not None else "edge"
+    if rate is None:
+        rate = int(edition["tts"]["rate"]) if edition is not None else 175
     if tts not in ALLOWED_TTS_PROVIDERS:
         raise RenderError(f"unsupported TTS provider: {tts}")
-    voice = voice or DEFAULT_TTS_VOICES.get(tts, EDGE_TTS_DEFAULT_VOICE)
+    if edition is not None:
+        allowed_providers = set(edition["tts"]["allowed_providers"])
+        if tts not in allowed_providers:
+            raise RenderError(
+                f"TTS provider {tts!r} is not allowed for edition {edition['edition_id']!r} "
+                f"(allowed: {sorted(allowed_providers)})"
+            )
+    if not voice:
+        if edition is not None and tts == edition["tts"]["default_provider"] and edition["tts"].get("default_voice"):
+            voice = str(edition["tts"]["default_voice"])
+        else:
+            voice = DEFAULT_TTS_VOICES.get(tts, EDGE_TTS_DEFAULT_VOICE)
     if not isinstance(rate, int) or not (80 <= rate <= 400):
         raise ValidationError("TTS rate must be an integer between 80 and 400 words/minute")
     tts_estimate = 0.0
@@ -3803,10 +4189,16 @@ def render_episode(
                 max_usd=max_usd,
                 estimate_usd=tts_estimate,
             )
-    tts, voice, edge_allowed, export_warnings = authorize_narration_export(tts, voice, episode)
+    tts, voice, edge_allowed, export_warnings = authorize_narration_export(
+        tts, voice, episode, edition_settings=edition
+    )
     warnings.extend(export_warnings)
     episode_sha256 = _episode_digest(episode)
-    run_dir = resolve_run_dir(episode, output_dir)
+    run_dir = resolve_run_dir(episode, output_dir, edition_settings=edition, workspace=workspace)
+    motion_cache_dir = _resolve_edition_path(edition, "motion_cache_dir", MOTION_CACHE_DIR, workspace=workspace)
+    tempo = episode_tempo(episode, edition_settings=edition)
+    sig_edition_id = edition["edition_id"] if edition is not None else None
+    sig_tempo = tempo if edition is not None else None
     success_file = run_dir / "SUCCESS"
     final_video = run_dir / "render" / "episode.mp4"
     with _locked_run_dir(run_dir):
@@ -3815,7 +4207,10 @@ def render_episode(
             checkpoint_file = run_dir / "render" / "resume.json"
             if not checkpoint_file.is_file():
                 raise RenderError("completed legacy run has no render parameter provenance")
-            signature = _resume_signature(episode, resolved_episode_path.parent, run_dir, tts, voice, rate, edge_allowed)
+            signature = _resume_signature(
+                episode, resolved_episode_path.parent, run_dir, tts, voice, rate, edge_allowed,
+                edition_id=sig_edition_id, tempo=sig_tempo,
+            )
             if _read_json_object(checkpoint_file, "resume checkpoint").get("signature") != signature:
                 raise RenderError("resume inputs or render parameters changed; use a new output directory")
             return result
@@ -3825,7 +4220,10 @@ def render_episode(
             _assert_run_identity(run_dir, episode["episode_id"], episode_sha256)
 
         checkpoint_file = run_dir / "render" / "resume.json"
-        signature = _resume_signature(episode, resolved_episode_path.parent, run_dir, tts, voice, rate, edge_allowed)
+        signature = _resume_signature(
+            episode, resolved_episode_path.parent, run_dir, tts, voice, rate, edge_allowed,
+            edition_id=sig_edition_id, tempo=sig_tempo,
+        )
         if checkpoint_file.exists():
             checkpoint = _read_json_object(checkpoint_file, "resume checkpoint")
             if checkpoint.get("signature") != signature:
@@ -3856,7 +4254,6 @@ def render_episode(
 
         width, height, fps = episode_format(episode)
         layout = _card_layout(width, height)
-        tempo = episode_tempo(episode)
         timeline: list[dict[str, Any]] = []
         scene_videos: list[Path] = []
         cursor = 0.0
@@ -3945,6 +4342,7 @@ def render_episode(
                 episode_dir=resolved_episode_path.parent,
                 out_path=card_path,
                 overlay_only=bool(clip),
+                edition_settings=edition,
             )
             scene_video = attempt / "scene.mp4"
             if clip:
@@ -3986,6 +4384,7 @@ def render_episode(
                         episode_dir=resolved_episode_path.parent,
                         out_path=card_path,
                         overlay_only=False,
+                        edition_settings=edition,
                     )
                     _render_static_scene(
                         card_path,
@@ -4005,13 +4404,19 @@ def render_episode(
                     # to the plain static card so the release is never lost.
                     try:
                         style = _motion_style(scene)
-                        loop = _ensure_motion_loop(style, width=width, height=height, fps=fps)
+                        if motion_cache_dir == MOTION_CACHE_DIR.expanduser().resolve():
+                            loop = _ensure_motion_loop(style, width=width, height=height, fps=fps)
+                        else:
+                            loop = _ensure_motion_loop(
+                                style, width=width, height=height, fps=fps, cache_dir=motion_cache_dir
+                            )
                         create_scene_card(
                             episode,
                             scene,
                             episode_dir=resolved_episode_path.parent,
                             out_path=card_path,
                             background="transparent",
+                            edition_settings=edition,
                         )
                         _render_motion_scene(
                             loop,
@@ -4032,6 +4437,7 @@ def render_episode(
                             scene,
                             episode_dir=resolved_episode_path.parent,
                             out_path=card_path,
+                            edition_settings=edition,
                         )
                 if not rendered_motion:
                     _render_static_scene(
@@ -4104,16 +4510,28 @@ def render_episode(
             "voice": voice,
             "estimated_tts_cost_usd": tts_estimate,
         }
+        if edition is not None:
+            result["edition_id"] = edition["edition_id"]
         _verify_final(run_dir, result)
-        result["voice_notice"] = notify_voice_degradation(run_dir, result)
+        result["voice_notice"] = notify_voice_degradation(run_dir, result, edition_settings=edition)
         _atomic_write_json(run_dir / "run.json", result)
         success_file.write_text(_now_iso() + "\n", encoding="utf-8")
         return result
 
 
-def resolve_run_dir(episode: dict[str, Any], output_dir: str | Path | None = None) -> Path:
+def resolve_run_dir(
+    episode: dict[str, Any],
+    output_dir: str | Path | None = None,
+    *,
+    edition_settings: dict[str, Any] | str | Path | None = None,
+    workspace: str | Path | None = None,
+) -> Path:
     """The run directory a render of this episode writes to."""
-    return Path(output_dir).expanduser().resolve() if output_dir else (RUNS_ROOT / episode["episode_id"]).resolve()
+    if output_dir:
+        return Path(output_dir).expanduser().resolve()
+    edition = _coerce_edition_settings(edition_settings)
+    base = _resolve_edition_path(edition, "runs_root", RUNS_ROOT, workspace=workspace)
+    return (base / episode["episode_id"]).resolve()
 
 
 # A Butler render takes 15-23 minutes; the worker's shell tool gives up after 10 and the
@@ -4386,6 +4804,8 @@ def publish_run(
     dry_run: bool = False,
     allow_quiet_hours: bool = False,
     now: dt.datetime | None = None,
+    edition_settings: dict[str, Any] | str | Path | None = None,
+    workspace: str | Path | None = None,
 ) -> dict[str, Any]:
     """Idempotently send a completed run and its credits to Boris on Telegram.
 
@@ -4393,6 +4813,11 @@ def publish_run(
     the canonical run root can be sent, and a durable partial receipt prevents
     re-sending the MP4 if the credits upload needs a retry.
     """
+    edition = _coerce_edition_settings(edition_settings)
+    if edition is None and os.environ.get("BUTLER_NEWS_VIDEO_EDITION", "").strip():
+        edition = load_edition_settings()
+    if edition is not None and edition["output_routing"].get("telegram_delivery") is False:
+        raise RenderError("Telegram delivery is disabled for this edition")
     if target is None:
         target = _default_owner_telegram_id()
         if not target:
@@ -4401,7 +4826,7 @@ def publish_run(
                 "or publish runtime.json)"
             )
     resolved = Path(run_dir).expanduser().resolve()
-    runs_root = RUNS_ROOT.expanduser().resolve()
+    runs_root = _resolve_edition_path(edition, "runs_root", RUNS_ROOT, workspace=workspace)
     try:
         resolved.relative_to(runs_root)
     except ValueError as exc:
@@ -4455,10 +4880,11 @@ def publish_run(
         raise DeliveryApprovalRequired(
             "Telegram delivery requires --approve-delivery with the user request or authorized schedule reference"
         )
-    quiet_now = is_quiet_hours(now)
+    tz = str(edition["timezone"]) if edition is not None else BUTLER_TIMEZONE
+    quiet_now = is_quiet_hours(now, timezone=tz)
     if not dry_run and quiet_now and not allow_quiet_hours:
         raise DeliveryApprovalRequired(
-            f"delivery is blocked during quiet hours (22:00–08:00 {BUTLER_TIMEZONE}); "
+            f"delivery is blocked during quiet hours (22:00–08:00 {tz}); "
             "--allow-quiet-hours requires Boris's standing authorization (e.g. the 05:00 schedule)"
         )
 
@@ -4469,7 +4895,7 @@ def publish_run(
         raise ValidationError("publish summary contains forbidden control characters")
     if len(message_summary) > 500:
         message_summary = message_summary[:497].rstrip() + "…"
-    voice_notice = voice_degradation_notice(render_meta)
+    voice_notice = voice_degradation_notice(render_meta, edition_settings=edition)
     video_message = (
         f"🎬 {message_summary}\n"
         f"{factual_scenes} сюжетов · {source_count} источников · episode {episode['episode_id']}\n"

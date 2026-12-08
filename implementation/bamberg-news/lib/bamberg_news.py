@@ -47,24 +47,70 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def runs_root() -> Path:
-    return Path(os.environ.get("BAMBERG_NEWS_RUNS", DEFAULT_RUNS_ROOT)).expanduser().resolve()
+def load_edition_settings(workspace: str | Path | None = None) -> dict[str, Any]:
+    """Load Bamberg News edition settings from the workspace, falling back to tracked edition.json."""
+    try:
+        if workspace is not None:
+            raw = news_video._try_read_edition_file(Path(workspace) / "edition.json")
+            if raw is not None:
+                return news_video.load_edition_settings(raw)
+        else:
+            env_path = os.environ.get("BAMBERG_NEWS_EDITION", "").strip()
+            if env_path:
+                return news_video.load_edition_settings(Path(env_path))
+            raw = news_video._try_read_edition_file(DEFAULT_WORKSPACE / "edition.json")
+            if raw is not None:
+                return news_video.load_edition_settings(raw)
+        tracked_raw = news_video._try_read_edition_file(project_root() / "edition.json")
+        if tracked_raw is not None:
+            return news_video.load_edition_settings(tracked_raw)
+    except news_video.ValidationError as exc:
+        raise BambergNewsError(f"invalid Bamberg edition settings: {exc}") from exc
+    raise BambergNewsError(f"Bamberg edition settings not found: {project_root() / 'edition.json'}")
 
 
-def youtube_credentials_dir() -> Path:
-    return Path(
-        os.environ.get("BAMBERG_NEWS_YOUTUBE_CREDENTIALS", DEFAULT_YOUTUBE_CREDENTIALS)
-    ).expanduser().resolve()
+def _workspace_path(rel_or_abs: str, *, workspace: str | Path | None = None) -> Path:
+    base = Path(workspace).expanduser().resolve() if workspace is not None else DEFAULT_WORKSPACE
+    candidate = Path(rel_or_abs).expanduser()
+    return candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
+
+
+def runs_root(*, workspace: str | Path | None = None, edition: dict[str, Any] | None = None) -> Path:
+    override = os.environ.get("BAMBERG_NEWS_RUNS", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    cfg = edition if edition is not None else load_edition_settings(workspace=workspace)
+    return _workspace_path(str(cfg["paths"]["runs_root"]), workspace=workspace)
+
+
+def motion_cache_dir(*, workspace: str | Path | None = None, edition: dict[str, Any] | None = None) -> Path:
+    override = os.environ.get("BAMBERG_NEWS_MOTION_CACHE", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    cfg = edition if edition is not None else load_edition_settings(workspace=workspace)
+    return _workspace_path(str(cfg["paths"]["motion_cache_dir"]), workspace=workspace)
+
+
+def youtube_credentials_dir(*, workspace: str | Path | None = None, edition: dict[str, Any] | None = None) -> Path:
+    override = os.environ.get("BAMBERG_NEWS_YOUTUBE_CREDENTIALS", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    cfg = edition if edition is not None else load_edition_settings(workspace=workspace)
+    rel = str(cfg["output_routing"].get("youtube_credentials_rel") or "credentials/youtube")
+    return _workspace_path(rel, workspace=workspace)
 
 
 def youtube_cli() -> Path:
     return Path(os.environ.get("BAMBERG_NEWS_YOUTUBE_CLI", DEFAULT_YOUTUBE_CLI)).expanduser().resolve()
 
 
-def destination_file() -> Path:
-    return Path(
-        os.environ.get("BAMBERG_NEWS_YOUTUBE_DESTINATION", DEFAULT_DESTINATION_FILE)
-    ).expanduser().resolve()
+def destination_file(*, workspace: str | Path | None = None, edition: dict[str, Any] | None = None) -> Path:
+    override = os.environ.get("BAMBERG_NEWS_YOUTUBE_DESTINATION", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    cfg = edition if edition is not None else load_edition_settings(workspace=workspace)
+    rel = str(cfg["output_routing"].get("youtube_destination_rel") or "state/youtube-destination.json")
+    return _workspace_path(rel, workspace=workspace)
 
 
 def configure_youtube_destination(channel_id: str) -> dict[str, Any]:
@@ -399,14 +445,12 @@ def validate_bamberg_episode(
 
 
 @contextlib.contextmanager
-def _bamberg_renderer_roots() -> Iterator[None]:
+def _bamberg_renderer_roots(edition: dict[str, Any] | None = None) -> Iterator[None]:
     """Temporarily isolate shared renderer global paths for this process."""
     old_runs = news_video.RUNS_ROOT
     old_motion = news_video.MOTION_CACHE_DIR
-    news_video.RUNS_ROOT = runs_root()
-    news_video.MOTION_CACHE_DIR = Path(
-        os.environ.get("BAMBERG_NEWS_MOTION_CACHE", DEFAULT_MOTION_CACHE)
-    ).expanduser().resolve()
+    news_video.RUNS_ROOT = runs_root() if edition is None else runs_root(edition=edition)
+    news_video.MOTION_CACHE_DIR = motion_cache_dir() if edition is None else motion_cache_dir(edition=edition)
     try:
         yield
     finally:
@@ -429,38 +473,59 @@ def render_episode(
     path: str | Path,
     *,
     output_dir: str | Path | None = None,
-    tts: str = "edge",
+    tts: str | None = None,
     voice: str | None = None,
-    rate: int = 175,
+    rate: int | None = None,
     approve_paid_api: str | None = None,
     max_usd: float | None = None,
+    edition_settings: dict[str, Any] | str | Path | None = None,
 ) -> dict[str, Any]:
-    if tts not in {"edge", "macos", "none", "openai"}:
-        raise BambergNewsError("Bamberg News permits openai/edge/macos narration or caption-only output")
-    if tts == "openai" and not approve_paid_api:
-        # Boris's standing authorization (2026-07-19, «мы теперь используем
-        # openai для tts») still requires the explicit reference on each call.
+    edition = (
+        news_video.load_edition_settings(edition_settings)
+        if edition_settings is not None
+        else load_edition_settings()
+    )
+    tts_cfg = edition["tts"]
+    selected_tts = tts if tts is not None else str(tts_cfg["default_provider"])
+    selected_rate = rate if rate is not None else int(tts_cfg["rate"])
+    allowed_providers = set(tts_cfg.get("allowed_providers") or news_video.ALLOWED_TTS_PROVIDERS)
+    if selected_tts not in news_video.ALLOWED_TTS_PROVIDERS:
+        raise BambergNewsError("Bamberg News permits edge/macos narration or caption-only output")
+    if selected_tts not in allowed_providers:
+        raise BambergNewsError(
+            f"TTS provider {selected_tts!r} is not allowed for edition {edition['edition_id']!r} "
+            f"(allowed: {sorted(allowed_providers)})"
+        )
+    if selected_tts == "openai" and not approve_paid_api:
         raise BambergNewsError("openai TTS requires --approve-paid-api and --max-usd")
     checked = validate_episode_file(path)
     episode, _ = news_video.load_episode(path)
-    run_dir = Path(output_dir).expanduser().resolve() if output_dir else runs_root() / episode["episode_id"]
+    root = runs_root() if edition_settings is None else runs_root(edition=edition)
+    run_dir = Path(output_dir).expanduser().resolve() if output_dir else root / episode["episode_id"]
     try:
-        run_dir.relative_to(runs_root())
+        run_dir.relative_to(root)
     except ValueError as exc:
-        raise EditorialPolicyError(f"Bamberg run must be inside {runs_root()}: {run_dir}") from exc
-    selected_voice = voice or news_video.DEFAULT_TTS_VOICES.get(tts)
-    with _bamberg_renderer_roots():
+        raise EditorialPolicyError(f"Bamberg run must be inside {root}: {run_dir}") from exc
+    if voice:
+        selected_voice = voice
+    elif selected_tts == tts_cfg["default_provider"] and tts_cfg.get("default_voice"):
+        selected_voice = str(tts_cfg["default_voice"])
+    else:
+        selected_voice = news_video.DEFAULT_TTS_VOICES.get(selected_tts)
+    with _bamberg_renderer_roots(edition=edition if edition_settings is not None else None):
         result = news_video.render_episode(
             path,
             output_dir=run_dir,
-            tts=tts,
+            tts=selected_tts,
             voice=selected_voice,
-            rate=rate,
+            rate=selected_rate,
             overwrite=False,
             paid_api_approval=approve_paid_api,
             max_usd=max_usd,
+            edition_settings=edition,
         )
     result["editorial_profile"] = EDITORIAL_PROFILE
+    result["edition_id"] = edition["edition_id"]
     result["validation_warnings"] = checked["warnings"]
     return result
 
@@ -526,7 +591,7 @@ RU_MONTHS_GENITIVE = (
 )
 
 
-def episode_title(episode_path: str | Path) -> str:
+def episode_title(episode_path: str | Path, *, edition: dict[str, Any] | None = None) -> str:
     """YouTube title: the episode headline plus its Bamberg date and time.
 
     Boris 2026-08-01: «в названии видео должна быть дата и время». The stamp is
@@ -538,7 +603,9 @@ def episode_title(episode_path: str | Path) -> str:
     episode, _ = news_video.load_episode(episode_path)
     base = str(episode.get("title") or episode.get("episode_id") or "Bamberg News").strip()
     window = episode.get("window") if isinstance(episode.get("window"), dict) else {}
-    tz_name = str(window.get("timezone") or "Europe/Berlin")
+    cfg = edition if edition is not None else load_edition_settings()
+    default_tz = str(cfg.get("timezone") or "Europe/Berlin")
+    tz_name = str(window.get("timezone") or default_tz)
     try:
         stamp = dt.datetime.fromisoformat(str(episode.get("as_of", "")).replace("Z", "+00:00"))
         local = stamp.astimezone(ZoneInfo(tz_name))
@@ -559,22 +626,40 @@ def publish_to_youtube(
     run_dir: str | Path,
     *,
     approval: str | None,
-    privacy: str = "public",
+    privacy: str | None = None,
     dry_run: bool = False,
     expected_channel_id: str | None = None,
+    edition_settings: dict[str, Any] | str | Path | None = None,
 ) -> dict[str, Any]:
+    edition = (
+        news_video.load_edition_settings(edition_settings)
+        if edition_settings is not None
+        else load_edition_settings()
+    )
+    routing = edition["output_routing"]
+    if routing.get("channel") != "youtube":
+        raise EditorialPolicyError(f"YouTube upload is disabled for edition {edition['edition_id']!r}")
+    selected_privacy = privacy if privacy is not None else str(routing.get("youtube_privacy") or "public")
     resolved = Path(run_dir).expanduser().resolve()
+    root = runs_root() if edition_settings is None else runs_root(edition=edition)
     try:
-        resolved.relative_to(runs_root())
+        resolved.relative_to(root)
     except ValueError as exc:
-        raise EditorialPolicyError(f"Bamberg run must be inside {runs_root()}: {resolved}") from exc
+        raise EditorialPolicyError(f"Bamberg run must be inside {root}: {resolved}") from exc
     episode_path = resolved / "episode.json"
     if not episode_path.is_file():
         raise BambergNewsError(f"episode.json not found in run: {resolved}")
     validate_episode_file(episode_path)
     if not dry_run:
         youtube_status(expected_channel_id=expected_channel_id)
-    args = ["upload", str(resolved), "--privacy", privacy, "--title", episode_title(episode_path)]
+    args = [
+        "upload",
+        str(resolved),
+        "--privacy",
+        selected_privacy,
+        "--title",
+        episode_title(episode_path, edition=edition),
+    ]
     if approval:
         args += ["--approve-upload", approval]
     if dry_run:

@@ -243,5 +243,132 @@ class BambergNewsCliTests(unittest.TestCase):
         self.assertEqual("valid", json.loads(result.stdout)["status"])
 
 
+class BambergEditionAndUnifiedRendererTests(unittest.TestCase):
+    """REQ-001 / I-2: Bamberg uses edition.json + the single unified news_video.py renderer."""
+
+    def _compact_valid_bamberg_episode(self) -> dict:
+        episode = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        episode["episode_id"] = "bamberg-news-2026-12-08-smoke"
+        episode["profile"] = "bamberg-daily"
+        episode["format"] = {"width": 640, "height": 360, "fps": 12}
+        for topic, status in episode["coverage"]["category_status"].items():
+            if topic != "weather":
+                status["status"] = "no_verified_update"
+        keep_ids = {"intro", "weather-1", "outro"}
+        episode["scenes"] = [scene for scene in episode["scenes"] if scene["id"] in keep_ids]
+        for scene in episode["scenes"]:
+            scene["duration_hint"] = 1.2
+        return episode
+
+    def test_load_edition_settings_reads_bamberg_edition_json_and_routing(self) -> None:
+        edition = bamberg_news.load_edition_settings(workspace=ROOT)
+        self.assertEqual("news-video-edition/v1", edition["schema_version"])
+        self.assertEqual("bamberg-news", edition["edition_id"])
+        self.assertEqual("bamberg-news", edition["persona"])
+        self.assertEqual("bamberg-daily", edition["default_profile"])
+        self.assertEqual("BAMBERG NEWS", edition["branding"]["badge"])
+        self.assertEqual("Bamberg News", edition["notify_label"])
+        self.assertEqual("Europe/Berlin", edition["timezone"])
+        self.assertEqual("edge", edition["tts"]["default_provider"])
+        self.assertEqual("ru-RU-DmitryNeural", edition["tts"]["default_voice"])
+        self.assertEqual(["edge", "macos", "none"], edition["tts"]["allowed_providers"])
+        self.assertEqual(1.0, edition["tts"]["tempo"])
+        self.assertEqual(175, edition["tts"]["rate"])
+        self.assertEqual("youtube", edition["output_routing"]["channel"])
+        self.assertFalse(edition["output_routing"]["telegram_delivery"])
+        self.assertEqual("public", edition["output_routing"]["youtube_privacy"])
+
+        with tempfile.TemporaryDirectory() as temp:
+            ws = Path(temp).resolve()
+            with mock.patch.dict(bamberg_news.os.environ, {}, clear=False):
+                for key in (
+                    "BAMBERG_NEWS_RUNS",
+                    "BAMBERG_NEWS_MOTION_CACHE",
+                    "BAMBERG_NEWS_YOUTUBE_CREDENTIALS",
+                    "BAMBERG_NEWS_YOUTUBE_DESTINATION",
+                ):
+                    bamberg_news.os.environ.pop(key, None)
+                self.assertEqual(ws / "runs" / "news-video", bamberg_news.runs_root(workspace=ws, edition=edition))
+                self.assertEqual(ws / "assets" / "motion-cache", bamberg_news.motion_cache_dir(workspace=ws, edition=edition))
+                self.assertEqual(
+                    ws / "credentials" / "youtube", bamberg_news.youtube_credentials_dir(workspace=ws, edition=edition)
+                )
+                self.assertEqual(
+                    ws / "state" / "youtube-destination.json", bamberg_news.destination_file(workspace=ws, edition=edition)
+                )
+
+    def test_edition_forbids_openai_tts_and_telegram_delivery(self) -> None:
+        edition = bamberg_news.load_edition_settings(workspace=ROOT)
+        with self.assertRaisesRegex(bamberg_news.BambergNewsError, "not allowed for edition"):
+            bamberg_news.render_episode(FIXTURE, tts="openai", approve_paid_api="user:test", max_usd=2.0, edition_settings=edition)
+        with self.assertRaisesRegex(news_video.RenderError, "Telegram delivery is disabled for this edition"):
+            news_video.publish_run(ROOT / "nonexistent-run", approval="user:test", target="900001", dry_run=True, edition_settings=edition)
+
+    def test_bamberg_renders_via_unified_renderer_with_audio_timeline_and_resume_checkpoint(self) -> None:
+        episode = self._compact_valid_bamberg_episode()
+        for scene in episode["scenes"]:
+            scene["duration_hint"] = 2.6
+        edition = bamberg_news.load_edition_settings(workspace=ROOT)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            runs_dir = root / "runs"
+            motion_dir = root / "motion"
+            episode_path = root / "episode.json"
+            episode_path.write_text(json.dumps(episode, ensure_ascii=False), encoding="utf-8")
+
+            # Synthesize real 1.6s audible narration (shorter than 2.6s scene) so BUG-014
+            # apad + aresample + _check_audio_timeline are exercised on real Bamberg output.
+            tone_wav = root / "tone.wav"
+            subprocess.run(
+                [news_video.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", "1.6", str(tone_wav)],
+                check=True,
+            )
+            seen_tts: list[tuple[str, int, float]] = []
+
+            def fake_edge(text: str, out_path: Path, *, voice: str, rate: int, tempo: float = 1.0, attempts: int = 3) -> None:
+                seen_tts.append((voice, rate, tempo))
+                out_path.write_bytes(tone_wav.read_bytes())
+
+            env_patch = {
+                "BAMBERG_NEWS_RUNS": str(runs_dir),
+                "BAMBERG_NEWS_MOTION_CACHE": str(motion_dir),
+            }
+            with mock.patch.dict(bamberg_news.os.environ, env_patch, clear=False), \
+                 mock.patch.object(news_video, "_core_client", return_value=None), \
+                 mock.patch.object(news_video, "_tts_edge", side_effect=fake_edge):
+                first = bamberg_news.render_episode(episode_path, edition_settings=edition)
+                self.assertEqual("rendered", first["status"])
+                self.assertEqual("bamberg-news", first["edition_id"])
+                self.assertEqual("bamberg-news/v1", first["editorial_profile"])
+                self.assertEqual("edge", first["tts_provider"])
+                self.assertEqual("ru-RU-DmitryNeural", first["voice"])
+                self.assertEqual([("ru-RU-DmitryNeural", 175, 1.0)] * len(episode["scenes"]), seen_tts)
+
+                run_dir = Path(first["run_dir"])
+                video_path = Path(first["video"])
+                self.assertTrue((run_dir / "SUCCESS").is_file())
+                self.assertTrue((run_dir / "run.json").is_file())
+                self.assertTrue(video_path.is_file())
+
+                # Unified renderer writes resume.json with per-scene video/audio provenance.
+                resume_path = run_dir / "render" / "resume.json"
+                self.assertTrue(resume_path.is_file())
+                checkpoint = json.loads(resume_path.read_text(encoding="utf-8"))
+                self.assertEqual("bamberg-news", checkpoint["signature"]["edition_id"])
+                self.assertEqual(1.0, checkpoint["signature"]["tempo"])
+                for scene in episode["scenes"]:
+                    entry = checkpoint["scenes"][scene["id"]]
+                    self.assertTrue(entry.get("audio_sha256"))
+                    self.assertTrue(entry.get("video_sha256"))
+
+                # BUG-014 audio packet timeline check passes on the rendered Bamberg MP4.
+                news_video._check_audio_timeline(video_path)
+
+                # Idempotent re-render returns identical sha256 via resume.json without re-synthesizing.
+                second = bamberg_news.render_episode(episode_path, edition_settings=edition)
+                self.assertEqual(first["sha256"], second["sha256"])
+                self.assertEqual(len(episode["scenes"]), len(seen_tts))
+
+
 if __name__ == "__main__":
     unittest.main()
