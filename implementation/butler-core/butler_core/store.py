@@ -116,6 +116,58 @@ MIGRATIONS = [
     CREATE INDEX IF NOT EXISTS task_history_task ON task_history(task);
     CREATE INDEX IF NOT EXISTS cron_runs_job_status ON cron_runs(job, status);
     """,
+    # 6: retention janitor, durable reporting records, dead-letter closures and weekly reports
+    #    (feature butler-retention-janitor-and-weekly-health-and-cost: REQ-001, REQ-002, REQ-003, DEC-003, DEC-007)
+    """
+    CREATE TABLE IF NOT EXISTS reporting_records(
+      stable_id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      occurred_at REAL NOT NULL,
+      saved_at REAL NOT NULL,
+      source_path TEXT,
+      meta TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS reporting_records_kind_at ON reporting_records(kind, occurred_at);
+    CREATE TABLE IF NOT EXISTS retention_pins(
+      path TEXT PRIMARY KEY,
+      reason TEXT NOT NULL DEFAULT '',
+      actor TEXT NOT NULL,
+      created_at REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS dead_letter_closures(
+      record_id TEXT PRIMARY KEY,
+      disposition TEXT NOT NULL,
+      closed_at REAL NOT NULL,
+      actor TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS retention_runs(
+      id TEXT PRIMARY KEY,
+      started_at REAL NOT NULL,
+      finished_at REAL NOT NULL,
+      dry_run INTEGER NOT NULL,
+      trigger TEXT NOT NULL,
+      removed_count INTEGER NOT NULL,
+      removed_bytes INTEGER NOT NULL,
+      skipped_count INTEGER NOT NULL,
+      failed_count INTEGER NOT NULL,
+      butler_runs_remaining_bytes INTEGER,
+      butler_runs_cap_missed_reason TEXT,
+      summary TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS retention_runs_at ON retention_runs(started_at);
+    CREATE TABLE IF NOT EXISTS weekly_reports(
+      period_key TEXT PRIMARY KEY,
+      period_start REAL NOT NULL,
+      period_end REAL NOT NULL,
+      generated_at REAL NOT NULL,
+      telegram_key TEXT,
+      display_card_id TEXT,
+      display_error TEXT,
+      report TEXT NOT NULL
+    );
+    """,
 ]
 
 

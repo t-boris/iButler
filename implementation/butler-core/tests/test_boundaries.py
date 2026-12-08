@@ -36,6 +36,9 @@ ALLOWED = {
     "client": set(),
     "system1": set(),
     "system3": {"store"},
+    "retention": {"diagnostics", "store"},
+    "gateway_logs": {"diagnostics", "store"},
+    "weekly_report": {"diagnostics", "store"},
     "service": None,     # composition root
     "cli": None,         # interface; wires the daemon
     "daemon": None,
