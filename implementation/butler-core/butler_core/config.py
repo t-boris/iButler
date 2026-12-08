@@ -43,7 +43,8 @@ def validate_content(content, adapters=None):
     if not isinstance(content, dict) or content.get("schema") != 1:
         raise ConfigError("schema: version 1 required")
     allowed = {"schema", "owner", "personas", "grants", "exports", "operations", "scenarios", "delivery", "limits",
-               "bridge", "routing", "approval", "backup", "cron", "mail", "backburner", "system3", "channel_watchdog"}
+               "bridge", "routing", "approval", "backup", "cron", "mail", "backburner", "system3", "channel_watchdog",
+               "retention", "gateway_logs", "weekly_report"}
     unknown = sorted(set(content) - allowed)
     if unknown:
         raise ConfigError(f"{unknown[0]}: unknown section")
@@ -162,6 +163,87 @@ def validate_content(content, adapters=None):
         raise ConfigError("system3: object required")
     _number(system3.get("questions_per_week", 2), "system3.questions_per_week", 0, 20)
     _number(system3.get("analysis_interval", 21600), "system3.analysis_interval", 600, 7 * 86400)
+    retention = content.get("retention", {})
+    if not isinstance(retention, dict):
+        raise ConfigError("retention: object required")
+    if "time" in retention:
+        slot = retention["time"]
+        if not isinstance(slot, str) or not _CLOCK.fullmatch(slot):
+            raise ConfigError("retention.time: HH:MM required")
+    if "zone" in retention:
+        try:
+            ZoneInfo(retention["zone"])
+        except (ZoneInfoNotFoundError, ValueError, TypeError):
+            raise ConfigError("retention.zone: a known time zone required") from None
+    if "butler_runs_cap_bytes" in retention:
+        _number(retention["butler_runs_cap_bytes"], "retention.butler_runs_cap_bytes", 1024, 1024 ** 4)
+    rules = retention.get("rules", {})
+    if not isinstance(rules, dict):
+        raise ConfigError("retention.rules: object required")
+    for category, rule in rules.items():
+        where = f"retention.rules.{category}"
+        if not isinstance(rule, dict):
+            raise ConfigError(f"{where}: object required")
+        if "directory" in rule and rule["directory"] is not None and not isinstance(rule["directory"], str):
+            raise ConfigError(f"{where}.directory: string required")
+        if "retention_days" in rule and rule["retention_days"] is not None:
+            _number(rule["retention_days"], f"{where}.retention_days", 1, 3650)
+        if "keep_latest" in rule and rule["keep_latest"] is not None:
+            _number(rule["keep_latest"], f"{where}.keep_latest", 0, 1000)
+        if "age_reference" in rule and rule["age_reference"] is not None and rule["age_reference"] not in (
+                "mtime", "completed_at", "closed_at"):
+            raise ConfigError(f"{where}.age_reference: mtime|completed_at|closed_at required")
+        if "eligibility" in rule and rule["eligibility"] is not None and not isinstance(rule["eligibility"], str):
+            raise ConfigError(f"{where}.eligibility: string required")
+        if "enabled" in rule and type(rule["enabled"]) is not bool:
+            raise ConfigError(f"{where}.enabled: true or false required")
+        if "approved_hash" in rule and rule["approved_hash"] is not None and not isinstance(rule["approved_hash"], str):
+            raise ConfigError(f"{where}.approved_hash: string or null required")
+    gateway_logs = content.get("gateway_logs", {})
+    if not isinstance(gateway_logs, dict):
+        raise ConfigError("gateway_logs: object required")
+    for field in ("gateway_log", "archive_dir"):
+        if field in gateway_logs and (not isinstance(gateway_logs[field], str) or not gateway_logs[field]):
+            raise ConfigError(f"gateway_logs.{field}: non-empty path required")
+    if "max_bytes" in gateway_logs:
+        _number(gateway_logs["max_bytes"], "gateway_logs.max_bytes", 1024, 1024 ** 3)
+    if "keep_generations" in gateway_logs:
+        _number(gateway_logs["keep_generations"], "gateway_logs.keep_generations", 1, 50)
+    if "detail_sources" in gateway_logs:
+        _strings(gateway_logs["detail_sources"], "gateway_logs.detail_sources", limit=20)
+    if "retain_days" in gateway_logs:
+        _number(gateway_logs["retain_days"], "gateway_logs.retain_days", 7, 365)
+    if "check_interval_seconds" in gateway_logs:
+        _number(gateway_logs["check_interval_seconds"], "gateway_logs.check_interval_seconds", 60, 86400)
+    weekly = content.get("weekly_report", {})
+    if not isinstance(weekly, dict):
+        raise ConfigError("weekly_report: object required")
+    if "weekday" in weekly:
+        wd = weekly["weekday"]
+        valid_days = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+        if type(wd) is int:
+            if not 0 <= wd <= 6:
+                raise ConfigError("weekly_report.weekday: 0..6 required")
+        elif not isinstance(wd, str) or wd.lower() not in valid_days:
+            raise ConfigError("weekly_report.weekday: 0..6 or weekday name required")
+    if "time" in weekly:
+        slot = weekly["time"]
+        if not isinstance(slot, str) or not _CLOCK.fullmatch(slot):
+            raise ConfigError("weekly_report.time: HH:MM required")
+    if "zone" in weekly:
+        try:
+            ZoneInfo(weekly["zone"])
+        except (ZoneInfoNotFoundError, ValueError, TypeError):
+            raise ConfigError("weekly_report.zone: a known time zone required") from None
+    if "window_days" in weekly:
+        _number(weekly["window_days"], "weekly_report.window_days", 1, 30)
+    for field in ("data_volume", "display_socket", "cost_log", "codex_db", "openclaw_db", "butler_agent_db",
+                  "cron_runs_dir", "gateway_log", "gateway_archive_dir", "dispatches_dir", "butler_runs_dir",
+                  "bamberg_runs_dir"):
+        if field in weekly and (not isinstance(weekly[field], str) or not weekly[field]):
+            raise ConfigError(f"weekly_report.{field}: non-empty path required")
+    if "butler_workspaces" in weekly:
+        _strings(weekly["butler_workspaces"], "weekly_report.butler_workspaces", limit=20)
     return content
 
 

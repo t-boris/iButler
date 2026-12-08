@@ -104,6 +104,43 @@ def parser():
     backup = sub.add_parser("backup", help="Storage0 backups")
     backup.add_argument("action", choices=["run", "status"])
 
+    ret = sub.add_parser("retention", help="scheduled retention janitor, dry run and owner activation")
+    ret_sub = ret.add_subparsers(dest="action", required=True)
+    ret_sub.add_parser("status", help="show retention category rules, activation state and last run")
+    ret_dry = ret_sub.add_parser("dry-run", help="list candidate paths and selecting rules without deleting")
+    ret_dry.add_argument("--category", action="append", dest="categories")
+    ret_dry.add_argument("--active-only", action="store_true")
+    ret_run = ret_sub.add_parser("run", help="execute retention cleanup for active rules (owner terminal only)")
+    ret_run.add_argument("--category", action="append", dest="categories")
+    ret_run.add_argument("--dry-run", action="store_true")
+    ret_run.add_argument("--notify", action="store_true")
+    ret_act = ret_sub.add_parser("activate", help="explicitly activate approved retention rules (owner terminal only)")
+    ret_act.add_argument("--category", action="append", dest="categories")
+    ret_deact = ret_sub.add_parser("deactivate", help="disable retention cleanup globally or for selected categories")
+    ret_deact.add_argument("--category", action="append", dest="categories")
+    ret_pin = ret_sub.add_parser("pin", help="mark a path as owner-protected from cleanup")
+    ret_pin.add_argument("path")
+    ret_pin.add_argument("--reason", default="")
+    ret_unpin = ret_sub.add_parser("unpin", help="remove an owner protection pin")
+    ret_unpin.add_argument("path")
+    ret_sub.add_parser("pins", help="list owner-protected pins")
+    ret_close = ret_sub.add_parser("close-dead-letter", help="record explicit owner closure for a delivery dead-letter")
+    ret_close.add_argument("record_id")
+    ret_close.add_argument("--reason", default="")
+    ret_hist = ret_sub.add_parser("history", help="recent janitor runs")
+    ret_hist.add_argument("--limit", type=int, default=10)
+
+    glogs = sub.add_parser("gateway-logs", help="gateway.log rotation and >=7d detailed log archive")
+    glogs.add_argument("action", choices=["status", "run"])
+
+    wrep = sub.add_parser("weekly-report", help="weekly health and model-cost report")
+    wrep_sub = wrep.add_subparsers(dest="action", required=True)
+    wrep_sub.add_parser("generate", help="generate the weekly health and cost report without sending")
+    wrep_sub.add_parser("deliver", help="generate and deliver the weekly report to Display and Telegram")
+    wrep_sub.add_parser("latest", help="show the most recently delivered weekly report")
+    wrep_hist = wrep_sub.add_parser("history", help="recent delivered weekly reports")
+    wrep_hist.add_argument("--limit", type=int, default=10)
+
     trace = sub.add_parser("trace", help="correlated diagnostics for one request")
     trace.add_argument("correlation")
     metrics = sub.add_parser("metrics", help="latency summaries")
@@ -238,6 +275,38 @@ def dispatch(client, args):
         return client.call(f"config.{args.action}")
     if command == "backup":
         return client.call(f"backup.{args.action}", _socket_timeout=3600)
+    if command == "retention":
+        if args.action == "status":
+            return client.call("retention.status")
+        if args.action == "dry-run":
+            return client.call("retention.dry_run", _socket_timeout=600, categories=args.categories,
+                               include_inactive=not args.active_only)
+        if args.action == "run":
+            return client.call("retention.run", _socket_timeout=1800, categories=args.categories,
+                               dry_run=args.dry_run, notify=args.notify)
+        if args.action in ("activate", "deactivate"):
+            return client.call(f"retention.{args.action}", categories=args.categories)
+        if args.action == "pin":
+            return client.call("retention.pin", path=args.path, reason=args.reason)
+        if args.action == "unpin":
+            return client.call("retention.unpin", path=args.path)
+        if args.action == "pins":
+            return client.call("retention.pins")
+        if args.action == "close-dead-letter":
+            return client.call("retention.close_dead_letter", record_id=args.record_id, reason=args.reason)
+        if args.action == "history":
+            return client.call("retention.history", limit=args.limit)
+    if command == "gateway-logs":
+        return client.call(f"gateway_logs.{args.action}", _socket_timeout=300)
+    if command == "weekly-report":
+        if args.action == "generate":
+            return client.call("weekly_report.generate", _socket_timeout=300)
+        if args.action == "deliver":
+            return client.call("weekly_report.deliver", _socket_timeout=300)
+        if args.action == "latest":
+            return client.call("weekly_report.latest")
+        if args.action == "history":
+            return client.call("weekly_report.history", limit=args.limit)
     if command == "trace":
         return client.call("trace", correlation=args.correlation)
     if command == "metrics":

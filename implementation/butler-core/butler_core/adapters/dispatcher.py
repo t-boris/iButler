@@ -160,7 +160,8 @@ class DispatchAdapter(Adapter):
     def _result(self, path, result):
         code = result.get("exit_code")
         summary = {"dispatch_id": path.name, "exit_code": code}
-        for field in ("duration_sec", "estimated_cost_usd"):
+        for field in ("duration_sec", "estimated_cost_usd", "total_tokens", "usage_status", "usage_source",
+                      "cost_status"):
             if field in result:
                 summary[field] = result[field]
         denials = self._denials(result.get("denials"))

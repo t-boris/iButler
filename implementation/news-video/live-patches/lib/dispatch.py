@@ -321,9 +321,9 @@ def _codex_bin() -> str:
     raise RuntimeError(f"codex CLI not found; tried: {', '.join(CODEX_BIN_CANDIDATES)}")
 
 ALLOWED_PROJECT_ROOTS = [
-    str(Path.home() / "Projects"),
-    str(Path.home() / "github.com"),
-    str(WORKSPACE),
+    "~/Projects",
+    "~/github.com",
+    "~/.openclaw/workspace-butler",
 ]
 
 
@@ -338,8 +338,14 @@ class DispatchResult:
     duration_sec: float
     stdout: str
     stderr: str
-    estimated_cost_usd: float
+    estimated_cost_usd: Optional[float]
     audit_id: str
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    usage_status: str = "missing"
+    usage_source: Optional[str] = None
+    cost_status: str = "unavailable"
 
 
 # ───────────────────────────────────────────────────────────────────
@@ -349,7 +355,7 @@ def _resolve_project_path(p: str) -> Path:
     target = Path(p).expanduser().resolve()
     for root in ALLOWED_PROJECT_ROOTS:
         try:
-            target.relative_to(root)
+            target.relative_to(Path(root).expanduser().resolve())
             break
         except ValueError:
             continue
@@ -464,6 +470,88 @@ def _model_key(backend: str, model: str) -> str:
     return f"openai/{model}"
 
 
+_CODEX_TOKENS_USED_RE = re.compile(
+    r"\btokens used(?:\s*:\s*|\s+)(\d{1,3}(?:,\d{3})+|\d+)(?!(?:\.\d|[\d,]))",
+    re.IGNORECASE,
+)
+
+
+def _non_negative_int(value: object) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def _parse_codex_json_usage(text: str) -> Optional[dict[str, Optional[int]]]:
+    for raw_line in reversed(text.splitlines()):
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "turn.completed":
+            continue
+        usage = event.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        in_tokens = _non_negative_int(usage.get("input_tokens"))
+        out_tokens = _non_negative_int(usage.get("output_tokens"))
+        total_tokens = _non_negative_int(usage.get("total_tokens"))
+        if total_tokens is None:
+            if in_tokens is None and out_tokens is None:
+                continue
+            total_tokens = (in_tokens or 0) + (out_tokens or 0)
+        return {
+            "total_tokens": total_tokens,
+            "input_tokens": in_tokens,
+            "output_tokens": out_tokens,
+        }
+    return None
+
+
+def _extract_codex_usage(text: str) -> Optional[dict[str, Optional[int]]]:
+    """Extract observed Codex token usage from CLI stderr/output text.
+
+    Prefers the last `tokens used` line emitted by `codex exec` and falls back
+    to structured Codex JSON event lines (`turn.completed` with `usage`).
+    Returns None when no usage data was emitted (never defaults missing to 0).
+    """
+    if not isinstance(text, str) or not text:
+        return None
+    last_match = None
+    for match in _CODEX_TOKENS_USED_RE.finditer(text):
+        last_match = match
+    if last_match is not None:
+        return {
+            "total_tokens": int(last_match.group(1).replace(",", "")),
+            "input_tokens": None,
+            "output_tokens": None,
+        }
+    return _parse_codex_json_usage(text)
+
+
+def extract_codex_tokens(text: str) -> Optional[int]:
+    """Extract total observed Codex tokens from text, or None if absent."""
+    parsed = _extract_codex_usage(text)
+    return parsed["total_tokens"] if parsed is not None else None
+
+
+def _collect_codex_usage(
+    stderr_text: str,
+    output_text: str,
+) -> tuple[Optional[dict[str, Optional[int]]], Optional[str]]:
+    """Extract Codex usage from stderr first, falling back to stdout/output."""
+    parsed = _extract_codex_usage(stderr_text)
+    if parsed is not None:
+        return parsed, "codex_stderr"
+    parsed = _extract_codex_usage(output_text)
+    if parsed is not None:
+        return parsed, "codex_output"
+    return None, None
+
+
 # ───────────────────────────────────────────────────────────────────
 # SYNC dispatch
 # ───────────────────────────────────────────────────────────────────
@@ -505,7 +593,14 @@ def dispatch(
         return DispatchResult(task_kind=task_kind, backend=backend, model=model,
                               project_path=str(cwd), success=False, exit_code=-1,
                               duration_sec=timeout, stdout="", stderr=f"timeout after {timeout}s",
-                              estimated_cost_usd=0.0, audit_id="")
+                              estimated_cost_usd=None if backend == "codex" else 0.0,
+                              audit_id="",
+                              input_tokens=None if backend == "codex" else 0,
+                              output_tokens=None if backend == "codex" else 0,
+                              total_tokens=None,
+                              usage_status="missing",
+                              usage_source=None,
+                              cost_status="unavailable")
     except RuntimeError as e:
         # Backend binary missing — try fallback if defined
         fb = route.get("fallback")
@@ -518,27 +613,59 @@ def dispatch(
         else:
             raise
 
-    # Parse usage from claude JSON output
-    usage, text_out = {}, stdout
-    if backend == "claude":
-        try:
-            parsed = json.loads(stdout)
-            usage, text_out = parsed.get("usage", {}), parsed.get("result", stdout)
-        except (json.JSONDecodeError, AttributeError):
-            pass
-
     duration = time.time() - started
-    est = cost_mod.estimate(backend, _model_key(backend, model),
-                            usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0),
-                            usage.get("output_tokens", 0))
-    if usage:
-        cost_mod.log(est, job_kind=f"dispatch:{task_kind}", project_id=cwd.name,
-                     source=f"dispatch:{backend}")
+    text_out = stdout
+    if backend == "codex":
+        codex_usage, usage_source = _collect_codex_usage(stderr, stdout)
+        observed_tokens = codex_usage["total_tokens"] if codex_usage is not None else None
+        input_tokens = codex_usage["input_tokens"] if codex_usage is not None else None
+        output_tokens = codex_usage["output_tokens"] if codex_usage is not None else None
+        total_tokens = observed_tokens
+        usage_status = "observed" if observed_tokens is not None else "missing"
+        cost_status = "unavailable"
+        estimated_cost_usd: Optional[float] = None
+    else:
+        # Parse usage from claude JSON output
+        usage: dict = {}
+        if backend == "claude":
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict):
+                    raw_usage = parsed.get("usage")
+                    usage = raw_usage if isinstance(raw_usage, dict) else {}
+                    text_out = parsed.get("result", stdout)
+            except (json.JSONDecodeError, AttributeError):
+                pass
+        est = cost_mod.estimate(backend, _model_key(backend, model),
+                                usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0),
+                                usage.get("output_tokens", 0))
+        if usage:
+            cost_mod.log(est, job_kind=f"dispatch:{task_kind}", project_id=cwd.name,
+                         source=f"dispatch:{backend}")
+        estimated_cost_usd = est.estimated_usd
+        input_tokens = usage.get("input_tokens", 0)
+        output_tokens = usage.get("output_tokens", 0)
+        total_tokens = (
+            int(usage.get("input_tokens") or 0)
+            + int(usage.get("cache_creation_input_tokens") or 0)
+            + int(usage.get("cache_read_input_tokens") or 0)
+            + int(usage.get("output_tokens") or 0)
+        ) if usage else None
+        usage_status = "observed" if usage else "missing"
+        usage_source = "claude_json" if (backend == "claude" and usage) else None
+        cost_status = "estimate" if estimated_cost_usd > 0 else ("unavailable" if not usage else "estimate")
+
     return DispatchResult(task_kind=task_kind, backend=backend, model=model,
                           project_path=str(cwd), success=(exit_code == 0), exit_code=exit_code,
                           duration_sec=duration, stdout=text_out, stderr=stderr,
-                          estimated_cost_usd=est.estimated_usd,
-                          audit_id=f"dispatch-{int(started)}")
+                          estimated_cost_usd=estimated_cost_usd,
+                          audit_id=f"dispatch-{int(started)}",
+                          input_tokens=input_tokens,
+                          output_tokens=output_tokens,
+                          total_tokens=total_tokens,
+                          usage_status=usage_status,
+                          usage_source=usage_source,
+                          cost_status=cost_status)
 
 
 # ───────────────────────────────────────────────────────────────────
@@ -1067,9 +1194,13 @@ def _monitor(dispatch_id: str) -> int:
             "duration_sec": 0,
             "finished_at": dt.datetime.now().isoformat(timespec="seconds"),
             "finished_at_ts": int(time.time()),
-            "estimated_cost_usd": 0.0,
-            "input_tokens": 0,
-            "output_tokens": 0,
+            "estimated_cost_usd": None if backend == "codex" else 0.0,
+            "input_tokens": None if backend == "codex" else 0,
+            "output_tokens": None if backend == "codex" else 0,
+            "total_tokens": None,
+            "usage_status": "missing",
+            "usage_source": None,
+            "cost_status": "unavailable",
         }
         (d / "result.json").write_text(json.dumps(result, indent=2))
         meta["status"] = "failed"
@@ -1114,43 +1245,82 @@ def _monitor(dispatch_id: str) -> int:
         problem = f"monitor crashed: {e}"
 
     duration = time.time() - started
-    # Try to extract usage if backend=claude & last event in stream-json has usage
-    usage = {}
-    reported_cost = None
-    if backend == "claude":
+    if backend == "codex":
         try:
-            for line in reversed((d / "output.log").read_text().splitlines()):
-                try:
-                    e = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if e.get("type") == "result" and "usage" in e:
-                    usage = e["usage"]
-                    reported_cost = e.get("total_cost_usd")
-                    break
-        except Exception as e:  # noqa: BLE001 — the run's cost is lost for this run, say so (BUG-043)
-            _log_wake_failure(WAKE_FAIL_LOG, f"usage of {dispatch_id} not read: {e.__class__.__name__}: {e}")
-    est = cost_mod.estimate(backend, _model_key(backend, model),
-                            usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0),
-                            usage.get("output_tokens", 0))
-    # The price table lags the model lineup (Sonnet 5 and Opus 4.8 are not in it, so every run read $0.00): the CLI's own
-    # figure for the run is the better number when it reports one.
-    if isinstance(reported_cost, (int, float)) and reported_cost > 0:
-        est = dataclasses.replace(est, estimated_usd=round(float(reported_cost), 6))
-    if usage:
-        cost_mod.log(est, job_kind=f"dispatch:{meta['task_kind']}",
-                     project_id=Path(meta["project_path"]).name,
-                     source=f"dispatch:{backend}")
-
-    result = {
-        "exit_code": exit_code,
-        "duration_sec": round(duration, 2),
-        "finished_at": dt.datetime.now().isoformat(timespec="seconds"),
-        "finished_at_ts": int(time.time()),
-        "estimated_cost_usd": est.estimated_usd,
-        "input_tokens": usage.get("input_tokens", 0),
-        "output_tokens": usage.get("output_tokens", 0),
-    }
+            stderr_text = (d / "stderr.log").read_text(errors="replace") if (d / "stderr.log").exists() else ""
+        except Exception as e:  # noqa: BLE001 — the run's usage is lost for this run, say so (BUG-043)
+            _log_wake_failure(WAKE_FAIL_LOG, f"usage of {dispatch_id} not read (stderr): {e.__class__.__name__}: {e}")
+            stderr_text = ""
+        try:
+            output_text = (d / "output.log").read_text(errors="replace") if (d / "output.log").exists() else ""
+        except Exception as e:  # noqa: BLE001 — the run's usage is lost for this run, say so (BUG-043)
+            _log_wake_failure(WAKE_FAIL_LOG, f"usage of {dispatch_id} not read (output): {e.__class__.__name__}: {e}")
+            output_text = ""
+        codex_usage, usage_source = _collect_codex_usage(stderr_text, output_text)
+        observed_tokens = codex_usage["total_tokens"] if codex_usage is not None else None
+        estimated_cost_usd: Optional[float] = None
+        result = {
+            "exit_code": exit_code,
+            "duration_sec": round(duration, 2),
+            "finished_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "finished_at_ts": int(time.time()),
+            "estimated_cost_usd": None,
+            "input_tokens": codex_usage["input_tokens"] if codex_usage is not None else None,
+            "output_tokens": codex_usage["output_tokens"] if codex_usage is not None else None,
+            "total_tokens": observed_tokens,
+            "usage_status": "observed" if observed_tokens is not None else "missing",
+            "usage_source": usage_source,
+            "cost_status": "unavailable",
+        }
+    else:
+        # Try to extract usage if backend=claude & last event in stream-json has usage
+        usage = {}
+        reported_cost = None
+        if backend == "claude":
+            try:
+                for line in reversed((d / "output.log").read_text().splitlines()):
+                    try:
+                        e = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if e.get("type") == "result" and "usage" in e:
+                        usage = e["usage"]
+                        reported_cost = e.get("total_cost_usd")
+                        break
+            except Exception as e:  # noqa: BLE001 — the run's cost is lost for this run, say so (BUG-043)
+                _log_wake_failure(WAKE_FAIL_LOG, f"usage of {dispatch_id} not read: {e.__class__.__name__}: {e}")
+        est = cost_mod.estimate(backend, _model_key(backend, model),
+                                usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0),
+                                usage.get("output_tokens", 0))
+        # The price table lags the model lineup (Sonnet 5 and Opus 4.8 are not in it, so every run read $0.00): the CLI's own
+        # figure for the run is the better number when it reports one.
+        if isinstance(reported_cost, (int, float)) and reported_cost > 0:
+            est = dataclasses.replace(est, estimated_usd=round(float(reported_cost), 6))
+        if usage:
+            cost_mod.log(est, job_kind=f"dispatch:{meta['task_kind']}",
+                         project_id=Path(meta["project_path"]).name,
+                         source=f"dispatch:{backend}")
+        est_cost = est.estimated_usd
+        estimated_cost_usd = est_cost
+        total_tokens = (
+            int(usage.get("input_tokens") or 0)
+            + int(usage.get("cache_creation_input_tokens") or 0)
+            + int(usage.get("cache_read_input_tokens") or 0)
+            + int(usage.get("output_tokens") or 0)
+        ) if usage else None
+        result = {
+            "exit_code": exit_code,
+            "duration_sec": round(duration, 2),
+            "finished_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "finished_at_ts": int(time.time()),
+            "estimated_cost_usd": est_cost,
+            "input_tokens": usage.get("input_tokens", 0),
+            "output_tokens": usage.get("output_tokens", 0),
+            "total_tokens": total_tokens,
+            "usage_status": "observed" if usage else "missing",
+            "usage_source": "claude_stream_json" if (backend == "claude" and usage) else None,
+            "cost_status": "estimate" if est_cost > 0 else ("unavailable" if not usage else "estimate"),
+        }
     denials = _scan_denials(d / "stderr.log")        # BUG-041: evidence beside the worker's own status, never instead of it
     if denials:
         result["denials"] = denials
@@ -1162,7 +1332,7 @@ def _monitor(dispatch_id: str) -> int:
     (d / "meta.json").write_text(json.dumps(meta, indent=2))
 
     # Final notification with summary (factual line to Boris — always silent)
-    cost_str = f" ~${est.estimated_usd:.2f}" if est.estimated_usd else ""
+    cost_str = f" ~${estimated_cost_usd:.2f}" if estimated_cost_usd else ""
     denial_str = f" — {_denial_note(denials)}" if denials else ""
     if exit_code == 0:
         say(f"✅ {meta['task_kind']} ({dispatch_id[-6:]}) done in {duration:.0f}s{cost_str}{denial_str}")
@@ -1492,8 +1662,18 @@ def _main(argv: list[str]) -> int:
             if s["result"]:
                 r = s["result"]
                 print(f"  exit:       {r['exit_code']}")
-                print(f"  cost est.:  ${r['estimated_cost_usd']:.4f}")
-                print(f"  tokens:     {r.get('input_tokens',0)} in / {r.get('output_tokens',0)} out")
+                cost_val = r.get("estimated_cost_usd")
+                cost_disp = (
+                    f"${cost_val:.4f}"
+                    if isinstance(cost_val, (int, float)) and not isinstance(cost_val, bool)
+                    else (r.get("cost_status") or "unavailable")
+                )
+                print(f"  cost est.:  {cost_disp}")
+                if r.get("input_tokens") is None and r.get("output_tokens") is None:
+                    tok_disp = f"{r['total_tokens']:,} total" if r.get("total_tokens") is not None else "missing"
+                    print(f"  tokens:     {tok_disp}")
+                else:
+                    print(f"  tokens:     {r.get('input_tokens',0)} in / {r.get('output_tokens',0)} out")
         return 0 if s["status"] != "failed" else 1
 
     if sub == "tail":
@@ -1513,7 +1693,13 @@ def _main(argv: list[str]) -> int:
         else:
             print(f"status: {s['status']}  (elapsed {s['elapsed_sec']}s)")
             if s["result"]:
-                print(f"  exit={s['result']['exit_code']}  cost=${s['result']['estimated_cost_usd']:.4f}")
+                cost_val = s["result"].get("estimated_cost_usd")
+                cost_disp = (
+                    f"${cost_val:.4f}"
+                    if isinstance(cost_val, (int, float)) and not isinstance(cost_val, bool)
+                    else (s["result"].get("cost_status") or "unavailable")
+                )
+                print(f"  exit={s['result']['exit_code']}  cost={cost_disp}")
             if s.get("wait_timeout"):
                 print(f"  [wait timed out after {t}s — process still running; poll again]")
         return 0 if s["status"] != "failed" else 1
@@ -1604,8 +1790,13 @@ def _main(argv: list[str]) -> int:
             sys.stdout.write(r.stdout)
             if r.stderr:
                 sys.stderr.write(f"\n--- stderr ---\n{r.stderr}\n")
+            cost_disp = (
+                f"~${r.estimated_cost_usd:.4f}"
+                if isinstance(r.estimated_cost_usd, (int, float)) and not isinstance(r.estimated_cost_usd, bool)
+                else f"cost={r.cost_status}"
+            )
             sys.stderr.write(f"\n--- dispatched: {r.task_kind} → {r.backend}/{r.model} "
-                             f"({r.duration_sec:.1f}s, ~${r.estimated_cost_usd:.4f}, exit={r.exit_code}) ---\n")
+                             f"({r.duration_sec:.1f}s, {cost_disp}, exit={r.exit_code}) ---\n")
         return 0 if r.success else r.exit_code
 
     sys.stderr.write(f"unknown subcommand: {sub}\n")
