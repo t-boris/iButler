@@ -1,5 +1,9 @@
 # Changelog — butler-ambient
 
+## 0.12.8 — 2026-12-07 (paused idle worker unload)
+
+- BUG-042: add configurable idle unloading (`paused_idle_unload_seconds`, default 1800 s; `<= 0` disables) while observation is paused (`conversation.py`, `transcriber.py`, `analysis.py`, `dictation.py`, `service.py`). After the idle grace period (with no active turn, dictation, or in-flight request), `ResidentWhisper.unload()` stops `whisper-server` without setting `ended`, `LocalAnalyzer.unload()` evicts local Ollama weights via `keep_alive: 0` on numeric loopback, and the Qwen3-TTS `voice_worker.py` is stopped (and is no longer spawned while `voice_enabled` is false or when starting already paused). Dictation lazily reloads ASR on demand and resets the idle timer; resuming observation immediately wakes `_warm()`. Tests: `tests/test_paused_idle_unload.py`.
+
 ## 0.12.7 — 2026-12-07 (shared runtime config)
 
 - BUG-043: remove hard-coded Node version (`v22.22.3`), `/Users/boris` home path, and owner Telegram ID literals from `butler_ambient/native/launcher.swift`, `butler_ambient/owner_request.py`, `butler_ambient/visual.py`, `butler_ambient/delivery.py`, `verify_attention.py`, and `config.example.json`. Resolve Node and owner Telegram ID via shared `~/.local/share/butler-core/runtime.json` (`butler_ambient/runtime_config.py`, `BUTLER_RUNTIME_CONFIG` / `BUTLER_NODE_BIN` / `BUTLER_OWNER_TELEGRAM_ID` env overrides, safe executable/schema/openclaw.json fallbacks) and current-user home directory (`Path.home()` / `homeDirectoryForCurrentUser`). Tests: `tests/test_runtime_config.py`.
