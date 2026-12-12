@@ -20,7 +20,9 @@ the personal Butler news digests or vault.
    care action to a Bavarian/local garden authority.
 4. Record direct article links, publication/retrieval timestamps and source
    tier in `episode.json`; report a category as `no_verified_update` instead
-   of filling it with commentary.
+   of filling it with commentary. Never write a weekday from memory: get it
+   with `date -j -f %F <YYYY-MM-DD> +%A` or leave it out; `validate` rejects a
+   weekday that contradicts the date next to it or `as_of`.
 5. Validate, render with the free Russian voice, then upload only through
    `./bin/bamberg-news publish` when the caller has authorized it.
 

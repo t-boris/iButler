@@ -4,6 +4,11 @@
     "codex": {
       "models": [
         {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3-Astra",
+          "aliases": []
+        },
+        {
           "id": "gpt-6.2-sol",
           "name": "GPT-6.2-Sol",
           "aliases": []
@@ -44,8 +49,8 @@
           "aliases": []
         }
       ],
-      "fetched_at": 1796731572.302134,
-      "attempted_at": 1796731572.302131,
+      "fetched_at": 1797073625.5206442,
+      "attempted_at": 1797073625.520639,
       "error": null,
       "source": "OpenAI \u00b7 Codex model/list (CLI may cache its catalog)"
     },
@@ -126,21 +131,22 @@
           "aliases": []
         }
       ],
-      "fetched_at": 1796731573.06385,
-      "attempted_at": 1796731573.0638468,
+      "fetched_at": 1797073626.196218,
+      "attempted_at": 1797073626.196216,
       "error": null,
       "source": "Anthropic \u00b7 Claude initialize models (CLI/account catalog)"
     }
   },
   "runtime": {
     "models": [
-      "openai/gpt-6.2-astra",
       "openai/gpt-6.2-sol",
+      "openai/gpt-6.3-astra",
+      "openai/gpt-6-luna",
+      "openai/gpt-6.2-astra",
       "openai/gpt-6-astra",
       "openai/gpt-6.1-sol",
       "openai/gpt-6.1-terra",
       "openai/gpt-6-sol",
-      "openai/gpt-6-luna",
       "openai/gpt-5.6-luna",
       "anthropic/claude-sonnet-5",
       "anthropic/claude-fable-5-1",
@@ -151,7 +157,7 @@
       "anthropic/claude-opus-4-7",
       "anthropic/claude-sonnet-4-6"
     ],
-    "fetched_at": 1796731578.844109,
+    "fetched_at": 1797073629.9308841,
     "error": null,
     "source": "OpenClaw provider registry \u00b7 runtime compatibility"
   }

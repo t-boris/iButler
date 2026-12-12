@@ -20,7 +20,7 @@
     "title": "AI coding",
     "description": "Кодинг-агенты, инструменты и воркфлоу разработки",
     "created_at": "2026-08-03T16:04:19",
-    "count": 105,
+    "count": 108,
     "aliases": []
   },
   {
@@ -28,7 +28,7 @@
     "title": "AI engineering",
     "description": "Построение агентов: память, контекст, MCP, evals, governance",
     "created_at": "2026-08-03T16:04:19",
-    "count": 62,
+    "count": 64,
     "aliases": []
   },
   {
@@ -36,7 +36,7 @@
     "title": "VIVAA",
     "description": "Двусторонний event-experience маркетплейс",
     "created_at": "2026-08-03T16:04:19",
-    "count": 56,
+    "count": 59,
     "aliases": []
   },
   {
@@ -44,7 +44,7 @@
     "title": "Broker Fabric",
     "description": "Трейдинг-система: архитектура, данные, исполнение",
     "created_at": "2026-08-03T16:04:19",
-    "count": 73,
+    "count": 74,
     "aliases": []
   },
   {
@@ -68,7 +68,7 @@
     "title": "Butler",
     "description": "Личный ассистент, OpenClaw, персональный стек Бориса",
     "created_at": "2026-08-03T16:04:19",
-    "count": 21,
+    "count": 22,
     "aliases": []
   },
   {
@@ -84,7 +84,7 @@
     "title": "AstraWeb",
     "description": "natalmystic.com — астрология как продукт",
     "created_at": "2026-08-03T16:04:19",
-    "count": 16,
+    "count": 17,
     "aliases": []
   },
   {
@@ -172,7 +172,7 @@
     "title": "ai-security",
     "description": "Первая offense-grade кибермодель — новый класс dual-use риска; отдельно от общих отчётов по GPT-5.6",
     "created_at": "2026-08-12T08:03:44",
-    "count": 44,
+    "count": 50,
     "aliases": []
   },
   {

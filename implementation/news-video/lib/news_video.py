@@ -688,6 +688,135 @@ def _parse_iso(value: str, field: str) -> dt.datetime:
     return parsed
 
 
+# Weekday/date consistency for Russian episodes. The story editor is an LLM that
+# recalls weekdays from its training-years calendar ("Сегодня четверг, двенадцатое
+# декабря" on Saturday 2026-12-12), so every weekday written next to a date, and
+# every "сегодня <weekday>", is checked against the real calendar.
+RU_WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+_RU_WEEKDAY_STEMS = ("понедельник", "вторник", "сред", "четверг", "пятниц", "суббот", "воскресень")
+_RU_WEEKDAY = (
+    r"(?:понедельник(?:а|у|ом|е)?|вторник(?:а|у|ом|е)?|сред(?:а|ы|у|е|ой)|четверг(?:а|у|ом|е)?"
+    r"|пятниц(?:а|ы|у|е|ей)|суббот(?:а|ы|у|е|ой)|воскресень(?:е|я|ю|ем))"
+)
+_RU_WEEKDAY_NOMINATIVE = r"(?:понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)"
+# "май" shares its first letters with "март", so "март" is matched first.
+_RU_MONTH_STEMS = (
+    ("январ", 1), ("феврал", 2), ("март", 3), ("апрел", 4), ("июн", 6), ("июл", 7),
+    ("август", 8), ("сентябр", 9), ("октябр", 10), ("ноябр", 11), ("декабр", 12), ("ма", 5),
+)
+_RU_MONTH = (
+    r"(?:январ[ьяе]|феврал[ьяе]|март[ае]?|апрел[ьяе]|ма[йяе]|июн[ьяе]|июл[ьяе]|август[ае]?"
+    r"|сентябр[ьяе]|октябр[ьяе]|ноябр[ьяе]|декабр[ьяе])"
+)
+_RU_DAY = r"(?:\d{1,2}(?:-(?:го|е|ое|ого))?|(?:(?:двадцать|тридцать)\s+)?[а-яё]+)"
+_RU_YEAR = r"(?:\s+(?P<year>\d{4}))?"
+_RU_WEEKDAY_THEN_DATE_RE = re.compile(
+    rf"\b(?P<weekday>{_RU_WEEKDAY}),?\s+(?P<day>{_RU_DAY})\s+(?P<month>{_RU_MONTH}){_RU_YEAR}\b",
+    re.IGNORECASE,
+)
+_RU_DATE_THEN_WEEKDAY_RE = re.compile(
+    rf"\b(?P<day>{_RU_DAY})\s+(?P<month>{_RU_MONTH}){_RU_YEAR}\s*[,—–-]\s*(?P<weekday>{_RU_WEEKDAY_NOMINATIVE})\b",
+    re.IGNORECASE,
+)
+_RU_TODAY_WEEKDAY_RE = re.compile(rf"\bсегодня,?\s+(?:во?\s+)?(?P<weekday>{_RU_WEEKDAY})\b", re.IGNORECASE)
+_RU_ORDINAL_STEMS = {
+    "перв": 1, "втор": 2, "трет": 3, "четвёрт": 4, "четверт": 4, "пят": 5, "шест": 6, "седьм": 7,
+    "восьм": 8, "девят": 9, "десят": 10, "одиннадцат": 11, "двенадцат": 12, "тринадцат": 13,
+    "четырнадцат": 14, "пятнадцат": 15, "шестнадцат": 16, "семнадцат": 17, "восемнадцат": 18,
+    "девятнадцат": 19, "двадцат": 20, "тридцат": 30,
+}
+_RU_ORDINAL_RE = re.compile(r"(?P<stem>[а-яё]+?)ь?(?:ое|ого|ому|ым|ом|е|его|ему|им|ем)")
+
+
+def _ru_weekday_index(word: str) -> int | None:
+    word = word.lower()
+    for index, stem in enumerate(_RU_WEEKDAY_STEMS):
+        if word.startswith(stem):
+            return index
+    return None
+
+
+def _ru_ordinal(word: str) -> int | None:
+    match = _RU_ORDINAL_RE.fullmatch(word.lower())
+    return _RU_ORDINAL_STEMS.get(match.group("stem")) if match else None
+
+
+def _ru_day_number(text: str) -> int | None:
+    text = text.lower()
+    digits = re.match(r"\d{1,2}", text)
+    if digits:
+        return int(digits.group(0))
+    words = text.split()
+    if len(words) == 1:
+        return _ru_ordinal(words[0])
+    unit = _ru_ordinal(words[1])
+    if unit is None or unit >= 10:
+        return None
+    return (20 if words[0] == "двадцать" else 30) + unit
+
+
+def _ru_resolve_date(day: int, month: int, year: int | None, anchor: dt.date) -> dt.date | None:
+    candidates = [year] if year else [anchor.year - 1, anchor.year, anchor.year + 1]
+    resolved: list[dt.date] = []
+    for candidate in candidates:
+        try:
+            resolved.append(dt.date(candidate, month, day))
+        except ValueError:
+            continue
+    return min(resolved, key=lambda date: abs((date - anchor).days), default=None)
+
+
+def _weekday_slips(text: str, as_of: dt.datetime) -> list[str]:
+    """Describe every weekday in ``text`` that contradicts the calendar."""
+    text = NARRATION_MARKER_RE.sub(" ", text)
+    slips: list[str] = []
+    dated_spans: list[tuple[int, int]] = []
+    for pattern in (_RU_WEEKDAY_THEN_DATE_RE, _RU_DATE_THEN_WEEKDAY_RE):
+        for match in pattern.finditer(text):
+            day = _ru_day_number(match.group("day"))
+            month = next(
+                number for stem, number in _RU_MONTH_STEMS if match.group("month").lower().startswith(stem)
+            )
+            year = int(match.group("year")) if match.group("year") else None
+            weekday = _ru_weekday_index(match.group("weekday"))
+            date = _ru_resolve_date(day, month, year, as_of.date()) if day else None
+            if date is None or weekday is None:
+                continue
+            dated_spans.append(match.span("weekday"))
+            if date.weekday() != weekday:
+                slips.append(f"«{match.group(0)}» — {date.isoformat()} is {RU_WEEKDAYS[date.weekday()]}")
+    for match in _RU_TODAY_WEEKDAY_RE.finditer(text):
+        if match.span("weekday") in dated_spans:
+            continue
+        weekday = _ru_weekday_index(match.group("weekday"))
+        if weekday is not None and weekday != as_of.weekday():
+            slips.append(
+                f"«{match.group(0)}» — today ({as_of.date().isoformat()}) is {RU_WEEKDAYS[as_of.weekday()]}"
+            )
+    return slips
+
+
+def _episode_weekday_errors(episode: dict[str, Any]) -> list[str]:
+    """Weekday slips in a Russian episode's own text; publisher source titles are not ours to fix."""
+    if not str(episode.get("language", "")).lower().startswith("ru"):
+        return []
+    try:
+        as_of = _parse_iso(str(episode.get("as_of", "")), "as_of")
+    except ValidationError:
+        return []  # reported by the as_of check
+    scenes = episode.get("scenes") if isinstance(episode.get("scenes"), list) else []
+    located: list[tuple[str, Any]] = [
+        (f"scene {scene.get('id')}", scene) for scene in scenes if isinstance(scene, dict)
+    ]
+    located += [(key, value) for key, value in episode.items() if key not in {"scenes", "sources"}]
+    return [
+        f"{where}: {slip}; take weekdays from a calendar, never from memory"
+        for where, value in located
+        for text in _walk_strings(value)
+        for slip in _weekday_slips(text, as_of)
+    ]
+
+
 def _resolve_local_asset(base_dir: Path, relative_path: str, field: str) -> Path:
     candidate = Path(str(relative_path or ""))
     if candidate.is_absolute():
@@ -1155,6 +1284,8 @@ def validate_episode(
                     errors.append(f"scene {scene_id}: image not found: {visual['image_path']}")
             except ValidationError as exc:
                 errors.append(str(exc))
+
+    errors.extend(_episode_weekday_errors(episode))
 
     if isinstance(profile, str) and profile in PROFILE_RULES and factual_count > PROFILE_RULES[profile]["max_factual_scenes"]:
         errors.append(
