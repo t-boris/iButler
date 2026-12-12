@@ -722,3 +722,9 @@ The owner does not want a spoken dialogue at all: do not propose name- or sessio
 - Rule: the deploy checklist ends with (1) one "Deployment" section per affected report with live evidence and what is NOT verified, (2) removing stale "Not deployed" lines, (3) `markview_issue_context` for each id separately, to read which transition is allowed, (4) requesting only what the evidence supports; never claim `fixed` without a merged PR / release when the process asks for them.
 - Also: a design estimate (360 → 12 probes/h) is not a result. Measure after the deploy and write the measured number; here it was 180-240/h, so the report says the bug is only partly fixed.
 
+
+## L-2026-12-12-01 — An LLM's calendar is from its training years: any weekday it writes needs a deterministic check
+- Symptom: the 2026-12-12 (Saturday) Butler News opened with «Сегодня четверг, двенадцатое декабря» — the weekday of 2024-12-12. The owner caught it; an audit then found 6 published slips across Butler and Bamberg in one month, including a factual item («Во вторник, второго декабря, Россия выпустила по Киеву…» — it was a Wednesday).
+- Cause: the worker got only an ISO `AS_OF`; it computed weekdays from memory, and the validator checked only the format of `as_of`. Prompt rules alone could not have caught it: nothing compared the text with the calendar.
+- Rule: (1) every calendar fact a model writes (weekday, "tomorrow", "in 3 days") is either supplied by code or checked by code before publication; (2) when a content slip is reported, audit the whole archive with the same checker before designing the fix — it shows the real rate, the other surfaces (here: on-screen cards) and proves no false positives; (3) a validator error must carry the correct value, so the agent's one retry can fix it mechanically.
+- Apply when: any LLM-generated text that names dates, weekdays, ages, durations or "today" and is published without a human read.
