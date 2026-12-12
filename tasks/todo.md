@@ -1,6 +1,47 @@
 # OpenClaw Multi-Agent Pipeline — Setup Plan
 
 ---
+## PLAN — News-video says the wrong weekday (2026-12-12, APPROVED)
+
+Owner, 2026-12-12: «Доброе утро, сегодня четверг, 12 декабря. Какой четверг? Сегодня суббота» (Butler News).
+
+Evidence:
+- `runs/news-video/daily-2026-12-12-morning` (public on YouTube `Z2L0auF_eVI`, 05:46): intro «Сегодня четверг,
+  двенадцатое декабря», outro «На этом всё на утро четверга, двенадцатого декабря». 2026-12-12 is a Saturday
+  (2024-12-12 was a Thursday — the model's calendar memory).
+- Cause: the worker (claude-sonnet-5) receives only `AS_OF=2026-12-12T05:00:00-06:00` and writes the weekday from
+  memory. Nothing deterministic checks it: `validate_episode` only checks that `as_of` is ISO-8601.
+- Audit of every kept episode in both workspaces (prototype checker, scratchpad `weekday_audit.py`): 532
+  «weekday + date» pairs, 5 distinct wrong ones, no false positives:
+  - Butler 2026-11-26 morning, outro «утро среды, двадцать шестого ноября» (Thursday)
+  - Butler 2026-12-12 morning, intro + outro (Saturday)
+  - Bamberg 2026-12-03 morning «Во вторник, второго декабря, Россия выпустила по Киеву…» (Wednesday) — a factual slip
+  - Bamberg 2026-12-07 morning «до дедлайна в субботу, шестого декабря» (Sunday)
+  - Bamberg 2026-11-18 evening draft, weather «В четверг, 20 ноября» (Friday; draft only)
+  - (found by the final checker, which also reads cards) Butler 2026-12-11 morning card «Дедлайн финансирования —
+    полночь пятницы, 12 декабря» (Saturday)
+- Since PR #18 both workspaces run the same `implementation/news-video/lib/news_video.py`, and Bamberg's
+  `validate_episode_file` calls `news_video.validate_episode` → one check covers both channels.
+
+- [x] 1. Validator: in `validate_episode`, for Russian episodes, every «<weekday>[,] <day> <month>» in the scene
+      texts (digits or ordinal words incl. «двадцать шестого»; any case form) must match the calendar (year = nearest
+      to `as_of`), and «сегодня <weekday>» must equal the `as_of` weekday in its own timezone. Mismatch =
+      ValidationError naming the correct weekday («scene intro: «четверг, двенадцатое декабря» — 2026-12-12 is
+      суббота»). A weekday without a date («в среду ФРС…») is not checked.
+- [x] 2. Tests: today's real phrases fail, corrected ones pass; case forms; digits; «двадцать шестого»; year
+      boundary («в субботу, 2 января» from a December episode); «сегодня пятница» without a date; weekday without a
+      date passes. Mutation check. Regression: the checker over all kept episodes flags exactly the 5 known slips.
+- [x] 3. Prompts (content rules go to worker prompt + SKILL.md, lessons 2026-07-19): one rule in the Butler worker
+      prompt, `skills/news-video/SKILL.md`, the Bamberg worker prompt and Bamberg skill — «never write a weekday from
+      memory; compute it (`date -j -f %F <date> +%A`); the validator rejects a mismatch».
+- [ ] 4. Branch + PR; deploy with `deploy-shared-assets` and `deploy-bamberg-edition` from the merged commit.
+      Caveat: shared-assets shows live drift in two runtime files (`config/model-catalog.json` — live has
+      `gpt-6.3-astra` + fresh fetch stamps; `state/research-categories.json` — live counts are higher). A deploy
+      overwrites them with the repo copies (backed up).
+- [ ] 5. Verify: `validate` on today's real episode fails with the expected message; a corrected copy passes; the
+      2026-12-11 episodes pass; after the next scheduled runs, read their intro/outro.
+
+---
 ## PLAN — News-video narration: Milena instead of the real voice, «точка» read aloud (2026-12-03, APPROVED)
 
 Owner, 2026-12-03: «Не работает озвучка butler news — используется default голос, он ужасен и читает точки. Чини как

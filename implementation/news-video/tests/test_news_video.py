@@ -190,6 +190,91 @@ class NewsVideoValidationTests(unittest.TestCase):
                 )
 
 
+class WeekdayConsistencyTests(unittest.TestCase):
+    """A weekday spoken next to a date must match the calendar (owner report 2026-12-12)."""
+
+    AS_OF = "2026-12-12T05:00:00-06:00"  # a Saturday in America/Chicago
+
+    def episode_with(self, narration: str = "", *, headline: str | None = None, as_of: str | None = None) -> dict:
+        episode = news_video.make_demo_episode("daily", compact=True)
+        episode["as_of"] = as_of or self.AS_OF
+        episode["window"] = {"from": "2026-12-11T05:00:00-06:00", "to": episode["as_of"]}
+        if narration:
+            episode["scenes"][0]["narration"] = narration
+        if headline is not None:
+            episode["scenes"][0]["headline"] = headline
+        return episode
+
+    def assert_rejected(self, episode: dict, *fragments: str) -> None:
+        with self.assertRaises(news_video.ValidationError) as caught:
+            news_video.validate_episode(episode, strict=True)
+        for fragment in fragments:
+            self.assertIn(fragment, str(caught.exception))
+
+    def assert_accepted(self, episode: dict) -> None:
+        news_video.validate_episode(episode, strict=True)
+
+    def test_real_2026_12_12_intro_is_rejected_with_the_right_weekday(self) -> None:
+        episode = self.episode_with(
+            "Доброе утро! Сегодня четверг, двенадцатое декабря. [pause:0.3] Погнали."
+        )
+        self.assert_rejected(episode, "scene intro", "четверг, двенадцатое декабря", "2026-12-12", "суббота")
+
+    def test_real_2026_12_12_outro_genitive_is_rejected(self) -> None:
+        episode = self.episode_with("На этом всё на утро четверга, двенадцатого декабря. [pause:0.3] Увидимся.")
+        self.assert_rejected(episode, "четверга, двенадцатого декабря", "суббота")
+
+    def test_real_2026_11_26_compound_ordinal_is_rejected(self) -> None:
+        episode = self.episode_with(
+            "Это главное к утру среды, двадцать шестого ноября.", as_of="2026-11-26T05:00:00-06:00"
+        )
+        self.assert_rejected(episode, "2026-11-26", "четверг")
+
+    def test_correct_pairs_in_every_form_pass(self) -> None:
+        for text in (
+            "Доброе утро! Сегодня суббота, двенадцатое декабря.",
+            "На этом всё на утро субботы, 12 декабря.",
+            "В пятницу, 18-го декабря, сенат голосует.",
+            "Во вторник, первого декабря, рынок вырос.",
+            "В четверг, двадцать шестого ноября, был День благодарения.",
+            "До понедельника 21 декабря осталось девять дней.",
+            "Сегодня двенадцатое декабря, суббота.",
+        ):
+            with self.subTest(text=text):
+                self.assert_accepted(self.episode_with(text))
+
+    def test_markers_between_weekday_and_date_do_not_hide_a_slip(self) -> None:
+        self.assert_rejected(self.episode_with("Сегодня четверг,[pause:0.2] двенадцатое декабря."), "суббота")
+
+    def test_date_first_order_is_checked(self) -> None:
+        self.assert_rejected(self.episode_with("Сегодня двенадцатое декабря, четверг."), "суббота")
+
+    def test_year_boundary_resolves_to_the_nearest_year(self) -> None:
+        self.assert_accepted(self.episode_with("В субботу, 2 января, вступит в силу закон."))
+        self.assert_rejected(self.episode_with("В пятницу, 2 января, вступит в силу закон."), "2027-01-02", "суббота")
+
+    def test_explicit_year_is_respected(self) -> None:
+        self.assert_accepted(self.episode_with("Это случилось в пятницу, 13 ноября 2015 года."))
+
+    def test_today_without_a_date_must_be_the_as_of_weekday(self) -> None:
+        self.assert_rejected(self.episode_with("Доброе утро, сегодня пятница."), "today", "суббота")
+        self.assert_accepted(self.episode_with("Доброе утро, сегодня суббота."))
+
+    def test_weekday_without_a_date_is_not_checked(self) -> None:
+        self.assert_accepted(self.episode_with("В среду ФРС объявит решение по ставке."))
+
+    def test_visible_text_is_checked_but_sources_are_not(self) -> None:
+        self.assert_rejected(self.episode_with(headline="Четверг, 12 декабря"), "суббота")
+        episode = self.episode_with()
+        episode["sources"][0]["title"] = "Четверг, 12 декабря: обзор"
+        self.assert_accepted(episode)
+
+    def test_non_russian_episode_is_skipped(self) -> None:
+        episode = self.episode_with("Сегодня четверг, двенадцатое декабря.")
+        episode["language"] = "en-US"
+        self.assert_accepted(episode)
+
+
 class NewsVideoRenderTests(unittest.TestCase):
     def setUp(self) -> None:
         self._motion_temp = tempfile.TemporaryDirectory()

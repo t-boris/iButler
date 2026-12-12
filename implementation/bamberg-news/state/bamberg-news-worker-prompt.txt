@@ -300,6 +300,11 @@ idea per scene, do not repeat the headline, and use visual points/timelines
 only where those exact facts are in the cited sources. Do not fabricate data
 for charts.
 
+Weekdays: never write a weekday from memory — your calendar is wrong for the
+current year. Get it with `date -j -f %F <YYYY-MM-DD> +%A`, or leave the
+weekday out. `validate` rejects any weekday that contradicts the date next to
+it or AS_OF.
+
 Visuals (Boris 2026-07-19/20: rich, real, licensed)
 ===================================================
 
